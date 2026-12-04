@@ -34,7 +34,7 @@ const check = (name, pass, detail = '') => {
     check('server login screen appears', await page.$eval('#server-auth-title', node => node.textContent === '登录你的工作台'));
     check('background is hidden while unauthenticated', await page.evaluate(() => {
       const shell = document.querySelector('#frame');
-      return shell && getComputedStyle(shell).visibility === 'hidden';
+      return !shell || getComputedStyle(shell).visibility === 'hidden';
     }));
     const anonymous = await page.evaluate(async () => {
       const response = await fetch('/api/state');

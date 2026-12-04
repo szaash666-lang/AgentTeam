@@ -128,8 +128,10 @@ if str(ROOT) not in sys.path:
 
 VENV = ROOT / ".venv"
 VENV_PY = VENV / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-VENV_PIP = VENV / ("Scripts/pip.exe" if os.name == "nt" else "bin/pip")
-DEPS = ROOT / "requirements.txt"
+INSTALL_PENDING = VENV / ".agentteam-install-pending"
+DEPS = ROOT / "requirements.txt" if os.name == "nt" else ROOT / "部署" / "requirements-server.txt"
+if not DEPS.exists():  # Standalone server packages keep this file beside the launcher.
+    DEPS = ROOT / "requirements-server.txt"
 
 
 def _runtime_python() -> Path:
@@ -138,7 +140,7 @@ def _runtime_python() -> Path:
         candidate = Path(override).expanduser()
         if not candidate.is_file():
             raise SystemExit(f"WDA_PYTHON 指向的解释器不存在：{candidate}")
-        return candidate.resolve()
+        return candidate.absolute()
     return VENV_PY
 
 
@@ -156,7 +158,7 @@ def _runtime_variants() -> set[Path]:
     out: set[Path] = set()
     for cand in (rt, rt.with_name("python.exe"), rt.with_name("pythonw.exe")):
         try:
-            out.add(cand.resolve())
+            out.add(cand.absolute())
         except OSError:
             continue
     return out
@@ -164,7 +166,7 @@ def _runtime_variants() -> set[Path]:
 
 def _in_runtime() -> bool:
     try:
-        return Path(sys.executable).resolve() in _runtime_variants()
+        return Path(sys.executable).absolute() in _runtime_variants()
     except OSError:
         return False
 
@@ -172,7 +174,11 @@ def _in_runtime() -> bool:
 def _ensure_venv() -> None:
     """没有 .venv 就建一个并装依赖。只在第一次运行时才会走到这里。"""
     print("  第一次运行，先准备运行环境（大概一两分钟）…\n")
+    if not DEPS.is_file():
+        raise SystemExit(f"找不到运行依赖清单：{DEPS}")
     try:
+        VENV.mkdir(exist_ok=True)
+        INSTALL_PENDING.touch()
         subprocess.run([sys.executable, "-m", "venv", str(VENV)], check=True)
     except Exception as exc:  # noqa: BLE001
         raise SystemExit(
@@ -180,17 +186,17 @@ def _ensure_venv() -> None:
             "确认已经装了 Python 3.10 以上，并且 python 命令能用。"
         )
 
-    if DEPS.exists():
-        print("  正在装依赖…")
-        r = subprocess.run([str(VENV_PIP), "install", "-r", str(DEPS)])
-        if r.returncode != 0:
-            raise SystemExit("依赖安装失败，往上翻看是哪一条报错。")
+    print("  正在装依赖…")
+    r = subprocess.run([str(VENV_PY), "-m", "pip", "install", "-r", str(DEPS)])
+    if r.returncode != 0:
+        raise SystemExit("依赖安装失败，修复上方报错后重新启动即可重试。")
+    INSTALL_PENDING.unlink(missing_ok=True)
 
 
 def _handoff() -> int:
     """换用指定运行时解释器重跑自己，不覆盖已有项目 .venv。"""
     runtime = _runtime_python()
-    if not os.environ.get("WDA_PYTHON") and not runtime.exists():
+    if not os.environ.get("WDA_PYTHON") and (not runtime.exists() or INSTALL_PENDING.exists()):
         _ensure_venv()
         runtime = VENV_PY
     env = dict(os.environ, WDA_BOOTSTRAPPED="1")
@@ -270,6 +276,7 @@ def main() -> int:
     ap.add_argument("--say", metavar="TEXT", help="离线跑一条消息，看路由与回复")
     ap.add_argument("--demo", action="store_true", help="生成演示文件并跑通办公流程")
     ap.add_argument("--bridge", action="store_true", help="启动 wechaty sidecar")
+    ap.add_argument("--report-listener", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--no-desktop-launcher", action="store_true", help="从项目入口启动，不创建或移除桌面入口")
     ap.add_argument("--log-level", default="INFO", help="日志级别，默认 INFO")
     args = ap.parse_args()
@@ -312,11 +319,23 @@ def main() -> int:
     # 这里不再重复打。
     from wda.app import run_agent
     from wda.config import config_path, get_config
-    from wda.netcheck import open_browser, port_status
+    from wda.netcheck import port_status
+    import webbrowser
+
+    def open_configured_browser():
+        host = cfg.web.host if not cfg.web.allow_lan else "127.0.0.1"
+        if ":" in host:
+            host = f"[{host}]"
+        webbrowser.open(f"http://{host}:{port}/")
 
     cfg_path = config_path()
     cfg = get_config()
     port = cfg.web.port
+
+    def report_listener(state="started"):
+        if args.report_listener:
+            host = "127.0.0.1" if cfg.web.allow_lan else cfg.web.host
+            print(f"AGENTTEAM_LISTENER {host} {port} {state}", flush=True)
 
     # ---- 端口预检：与其让 uvicorn 抛一段英文报错，不如先说人话
     state = port_status(cfg.web.host, port, cfg.web.allow_lan)
@@ -325,6 +344,10 @@ def main() -> int:
         print(f"    http://127.0.0.1:{port}")
         print()
         if args.server:
+            report_listener("reused")
+            return 0
+        if args.open:
+            open_configured_browser()
             return 0
         # >> 「有人在跑」这件事必须传进去<<
         # 不传的话 _try_window 会以为要自己起 Agent，
@@ -365,7 +388,7 @@ def main() -> int:
         print("  按 Ctrl+C 停止")
         print()
         try:
-            asyncio.run(run_agent())
+            asyncio.run(run_agent(on_ready=report_listener if args.report_listener else None))
         except KeyboardInterrupt:
             print("\n已退出。")
         return 0
@@ -374,7 +397,7 @@ def main() -> int:
         from wda.app import run_agent
 
         try:
-            asyncio.run(run_agent(on_ready=lambda: open_browser(port)))
+            asyncio.run(run_agent(on_ready=open_configured_browser))
         except KeyboardInterrupt:
             print("\n已退出。")
         return 0

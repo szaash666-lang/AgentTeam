@@ -34,6 +34,7 @@ import asyncio
 import json
 import os
 import shutil
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable
@@ -191,6 +192,7 @@ class DSHClient:
                 node, str(entry), "--profile", "acp",
                 cwd=str(home),
                 env=env,
+                limit=8 * 1024 * 1024,
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
@@ -240,6 +242,7 @@ class DSHClient:
             except (asyncio.TimeoutError, ProcessLookupError):
                 try:
                     self._proc.kill()
+                    await self._proc.wait()
                 except ProcessLookupError:
                     pass
             except OSError as exc:
@@ -271,14 +274,14 @@ class DSHClient:
         self.status.models = _model_values(result or {})
         return sid
 
-    async def prompt(self, session_id: str, text: str) -> dict[str, Any]:
+    async def prompt(self, session_id: str, text: str, *, timeout: float = REQUEST_TIMEOUT) -> dict[str, Any]:
         """发一轮对话。语义更新通过 ``on_update`` 回调流出。"""
         if not session_id:
             raise ValueError("缺少 sessionId")
         return await self._request("session/prompt", {
             "sessionId": session_id,
             "prompt": [{"type": "text", "text": str(text or "")}],
-        })
+        }, timeout=timeout)
 
     async def close_session(self, session_id: str) -> None:
         if not session_id:
@@ -290,19 +293,23 @@ class DSHClient:
     async def _read_stdout(self) -> None:
         assert self._proc is not None and self._proc.stdout is not None
         stream = self._proc.stdout
-        while True:
-            line = await stream.readline()
-            if not line:
-                break
-            raw = line.decode("utf-8", "replace").strip()
-            if not raw:
-                continue
-            try:
-                message = json.loads(raw)
-            except json.JSONDecodeError:
-                log.debug("DSH 输出了一行非 JSON（忽略）：%s", raw[:200])
-                continue
-            await self._dispatch(message)
+        try:
+            while line := await stream.readline():
+                try:
+                    message = json.loads(line)
+                except (UnicodeDecodeError, json.JSONDecodeError):
+                    log.debug("忽略格式无效的 DSH 消息")
+                    continue
+                if isinstance(message, dict):
+                    await self._dispatch(message)
+        except (OSError, ValueError) as exc:
+            log.warning("读取 DSH 应答失败：%s", exc)
+        finally:
+            self.status.ok = False
+            for future in self._pending.values():
+                if not future.done():
+                    future.set_exception(RuntimeError("DSH 应答通道已关闭"))
+            self._pending.clear()
 
     async def _read_stderr(self) -> None:
         assert self._proc is not None and self._proc.stderr is not None
@@ -319,6 +326,17 @@ class DSHClient:
 
     async def _dispatch(self, message: dict[str, Any]) -> None:
         mid = message.get("id")
+        if "method" in message and mid is not None:
+            # 服务端主动请求和本地请求使用独立的 ID 空间。
+            if message["method"] == "session/request_permission":
+                reply = {"result": {"outcome": {"outcome": "cancelled"}}}
+            else:
+                reply = {"error": {"code": -32601, "message": "Method not supported"}}
+            if self._proc is not None and self._proc.stdin is not None:
+                frame = json.dumps({"jsonrpc": "2.0", "id": mid, **reply})
+                self._proc.stdin.write((frame + "\n").encode())
+                await self._proc.stdin.drain()
+            return
         if isinstance(mid, int) and mid in self._pending:
             future = self._pending.pop(mid)
             if future.done():
@@ -337,7 +355,7 @@ class DSHClient:
             except Exception as exc:  # noqa: BLE001
                 log.warning("处理 DSH 通知失败（忽略）：%s", exc)
 
-    async def _request(self, method: str, params: dict[str, Any]) -> Any:
+    async def _request(self, method: str, params: dict[str, Any], *, timeout: float = REQUEST_TIMEOUT) -> Any:
         if self._proc is None or self._proc.stdin is None:
             raise RuntimeError("DSH 进程还没起来")
         self._next_id += 1
@@ -349,18 +367,18 @@ class DSHClient:
             ensure_ascii=False,
         ) + "\n"
         try:
-            self._proc.stdin.write(payload.encode("utf-8"))
-            await self._proc.stdin.drain()
+            async with asyncio.timeout(timeout):
+                self._proc.stdin.write(payload.encode("utf-8"))
+                await self._proc.stdin.drain()
+                return await future
         except (BrokenPipeError, ConnectionResetError) as exc:
-            self._pending.pop(mid, None)
             raise RuntimeError(f"DSH 进程已经退出：{exc}" + self._stderr_hint()) from exc
-        try:
-            return await asyncio.wait_for(future, timeout=REQUEST_TIMEOUT)
         except asyncio.TimeoutError as exc:
-            self._pending.pop(mid, None)
             raise RuntimeError(
-                f"{method} 超过 {REQUEST_TIMEOUT:.0f} 秒没有回应" + self._stderr_hint()
+                f"{method} 超过 {timeout:.0f} 秒没有回应" + self._stderr_hint()
             ) from exc
+        finally:
+            self._pending.pop(mid, None)
 
     def _stderr_hint(self) -> str:
         if not self._stderr_tail:
@@ -412,15 +430,24 @@ class DSHBackend:
         self.last_error = ""
         self.usage: dict[str, Any] = {}
         self._chunks: list[str] = []
+        self._turn_lock = asyncio.Lock()
+        self._turn_task: asyncio.Task | None = None
+        self._closed = False
+        self._last_turn = time.monotonic()
+
+    def idle_for(self, seconds: float) -> bool:
+        return not self._turn_lock.locked() and time.monotonic() - self._last_turn > seconds
 
     async def _ensure(self) -> DSHClient:
         if self._client is not None and self._client.status.ok:
             return self._client
+        if self._client is not None:
+            await self._reset()
         client = DSHClient(on_update=self._on_update, api_key=self.api_key)
+        self._client = client
         status = await client.start()
         if not status.ok:
             raise RuntimeError(status.detail or "DSH 没起来")
-        self._client = client
         self._session = await client.new_session(self.cwd)
         return client
 
@@ -446,18 +473,35 @@ class DSHBackend:
         elif kind == "usage_update":
             self.usage = {"used": update.get("used"), "size": update.get("size")}
 
-    async def ask(self, text: str, *, timeout: float = 300.0) -> tuple[bool, str, dict[str, Any]]:
-        """问一轮。失败不抛，``(False, 人话, meta)``。"""
-        self._chunks: list[str] = []
+    async def ask(self, text: str, *, timeout: float = 300.0,
+                  on_thought: Callable[[str], None] | None = None,
+                  on_step: Callable[[str], None] | None = None) -> tuple[bool, str, dict[str, Any]]:
+        async with self._turn_lock:
+            if self._closed:
+                raise asyncio.CancelledError("DSH 会话已关闭")
+            self._turn_task = asyncio.current_task()
+            previous = self.on_thought, self.on_step
+            self.on_thought = on_thought or self.on_thought
+            self.on_step = on_step or self.on_step
+            try:
+                return await self._ask(text, timeout)
+            finally:
+                self.on_thought, self.on_step = previous
+                self._last_turn = time.monotonic()
+                self._turn_task = None
+
+    async def _ask(self, text: str, timeout: float) -> tuple[bool, str, dict[str, Any]]:
+        self._chunks = []
+        self.usage = {}
         self.last_error = ""
         try:
             client = await self._ensure()
-            result = await asyncio.wait_for(
-                client.prompt(self._session, text), timeout=timeout
-            )
+            result = await client.prompt(self._session, text, timeout=timeout)
+        except asyncio.CancelledError:
+            await self._reset()
+            raise
         except Exception as exc:  # noqa: BLE001
             self.last_error = _friendly_dsh_error(exc)
-            # 会话可能已经坏了：下次重建，别一直撞同一堵墙
             await self._reset()
             return False, self.last_error, {"error": type(exc).__name__}
         answer = "".join(self._chunks).strip()
@@ -473,7 +517,11 @@ class DSHBackend:
         self._session = ""
 
     async def close(self) -> None:
-        await self._reset()
+        self._closed = True
+        if self._turn_task is not None:
+            self._turn_task.cancel()
+        async with self._turn_lock:
+            await self._reset()
 
 
 ROOT_FALLBACK = str(Path(__file__).resolve().parent.parent)

@@ -485,18 +485,19 @@ def _render_skills() -> str:
         )
 
     lines = [f"技能  {store.count()} 个", ""]
-    rows: list[list[str]] = [["", "名称", "类型", "版本", "触发词"]]
+    rows: list[list[str]] = [["", "名称", "类型", "状态", "版本", "触发词"]]
     for s in items:
         rows.append([
             "内置" if s.builtin else "外部",
             s.title,
             s.kind,
+            "已开启" if s.enabled else "已关闭",
             s.version,
             str(len(s.triggers)) if s.triggers else ("常驻" if s.always else "—"),
         ])
-    lines.append(table(rows, max_col=[5, 20, 10, 8, 8]))
+    lines.append(table(rows, max_col=[5, 20, 10, 8, 8, 8]))
 
-    always = [s for s in items if s.always]
+    always = [s for s in items if s.always and s.enabled]
     if always:
         lines.append("")
         lines.append("  常驻加载：" + "、".join(s.title for s in always))

@@ -146,6 +146,7 @@ class RouteDecision:
     supplied_text_only: bool = False
     handoff_draft: bool = False
     team_workflow: bool = False
+    native_tools: bool = False
 
     def explain(self) -> str:
         top = sorted(self.scores.items(), key=lambda x: -x[1])[:3]
@@ -240,7 +241,9 @@ def route_by_rules(text: str) -> RouteDecision | None:
 
     from .toolkit import requested_mcp_servers
     if requested_mcp_servers(t):
-        return RouteDecision(Mode.CHAT, 1.0, "明确请求调用 MCP 工具", source="rule")
+        return RouteDecision(Mode.CHAT, 1.0, "明确请求调用 MCP 工具", native_tools=True)
+    if re.match(r"^(?:请)?(?:使用|调用|用)\s*(?:knowledge\.search|research\.(?:search_papers|fetch_page))(?![A-Za-z0-9_.-])", t, re.I):
+        return RouteDecision(Mode.CHAT, 1.0, "明确请求使用资料库工具", native_tools=True)
     #
     # 为什么排在这儿（命令之后、闲聊和办公之前）：
     #   · 代码任务的判据最明确 —— 在指文件、在说改什么，误判成本也最低

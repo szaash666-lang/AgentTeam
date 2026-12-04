@@ -14,6 +14,7 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
 from pathlib import Path
 from typing import Any, Literal
 
@@ -60,8 +61,16 @@ def _atomic_write(path: Path, payload: bytes) -> None:
             temporary.unlink()
 
 
+_CONFIG_LOCK = threading.RLock()
+
+
 def save_config(updates: dict[str, Any]) -> tuple[bool, str]:
-    """校验后以同目录临时文件原子替换配置；失败时不改变原文件。"""
+    """在同一把锁下读、合并和提交，保留并发请求更新的其他字段。"""
+    with _CONFIG_LOCK:
+        return _save_config(updates)
+
+
+def _save_config(updates: dict[str, Any]) -> tuple[bool, str]:
     if not isinstance(updates, dict):
         return False, "保存失败：更新内容必须是字典"
     path = config_path()
@@ -1097,6 +1106,11 @@ def load_config(path: Path | None = None) -> AppConfig:
         except Exception:  # noqa: BLE001
             pass
 
+    port_override = os.environ.get("AT_PORT", "").strip()
+    if port_override:
+        if not port_override.isascii() or not port_override.isdecimal() or not 1 <= int(port_override) <= 65535:
+            raise ValueError("AT_PORT 必须是 1 到 65535 的端口号")
+        raw = _deep_merge(raw, {"web": {"port": int(port_override)}})
     cfg = AppConfig(**raw)
 
     return cfg
@@ -1108,6 +1122,7 @@ _config: AppConfig | None = None
 def get_config(reload: bool = False) -> AppConfig:
     """进程内单例。"""
     global _config
-    if _config is None or reload:
-        _config = load_config()
-    return _config
+    with _CONFIG_LOCK:
+        if _config is None or reload:
+            _config = load_config()
+        return _config

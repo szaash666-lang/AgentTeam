@@ -35,7 +35,7 @@ VENV = ROOT / ".venv"
 PY = VENV / "Scripts" / "python.exe" if os.name == "nt" else VENV / "bin" / "python"
 
 #: 依赖清单
-REQ = ROOT / "requirements.txt"
+REQ = ROOT / "requirements.txt" if os.name == "nt" else ROOT / "部署" / "requirements-server.txt"
 
 #: 国内镜像。**先试这个，失败再退回官方源** ——
 #: 官方 PyPI 在国内经常几十秒超时，对方会以为脚本卡死。

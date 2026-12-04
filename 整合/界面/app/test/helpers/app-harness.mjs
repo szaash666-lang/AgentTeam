@@ -20,12 +20,13 @@ export const waitFor = async (check, what, timeout = 10_000) => {
 /**
  * Start the app on throwaway folders: the places are chosen already and the one-time notice
  * is answered, so that the app asks nothing. The Host answers when the test lets it.
- * @param {{ packaged?: boolean, saved?: object, acknowledged?: boolean, firstRun?: boolean }} options
+ * @param {{ packaged?: boolean, saved?: object, acknowledged?: boolean, firstRun?: boolean, kernel?: string }} options
  *   whether the app is a packaged one, with an updater; what else locations.json keeps beside the
  *   places; whether the tray notice was answered already; a first run keeps its places unchosen,
  *   so that it asks
  */
-export const startApp = async ({ packaged = true, saved = {}, acknowledged = true, firstRun = false } = {}) => {
+export const startApp = async ({ packaged = true, saved = {}, acknowledged = true, firstRun = false, kernel = 'dsh' } = {}) => {
+  process.env.DS_BOT_KERNEL = kernel
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-main-home-'))
   const workspace = join(home, 'workspace')
   mkdirSync(workspace, { recursive: true })

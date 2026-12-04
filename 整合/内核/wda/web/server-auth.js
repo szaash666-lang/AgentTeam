@@ -63,6 +63,12 @@
     }
   }
 
+  if (document.currentScript && document.currentScript.hasAttribute('data-login-page')) {
+    window.__agentTeamStart = function () { window.location.reload(); };
+    mount('');
+    return;
+  }
+
   window.startServerAuth = async function (start) {
     window.__agentTeamStart = start;
     var originalFetch = window.fetch.bind(window);
@@ -90,4 +96,8 @@
       await start();
     }
   };
+
+  if (document.currentScript && document.currentScript.hasAttribute('data-session-watch')) {
+    window.startServerAuth(function () {});
+  }
 })();

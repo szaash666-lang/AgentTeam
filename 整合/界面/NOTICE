@@ -323,3 +323,9 @@ License 1.1; the license texts ship next to the fonts.
     (https://github.com/adobe-fonts/source-serif).
   - Noto Serif SC (Source Han Serif), Copyright 2012 Google Inc.
 The subsets are renamed DS Bot Serif Latin and DS Bot Serif SC.
+
+AgentTeam desktop integration
+app/ui/src/dsh-api.js retains the DS Bot v0.4.6 standalone session transport.
+The optional shared sources installed by scripts/prepare-ds-bot.mjs come from
+the same Apache-2.0 release, copyright the DS Bot contributors.
+https://github.com/Fei-Craft/DS-Bot/tree/5af851bb634f97f6db3c12bc08d0bd68204ec292

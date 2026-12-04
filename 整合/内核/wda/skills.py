@@ -151,6 +151,16 @@ class Skill:
     def kind(self) -> str:
         return "代码技能" if self.has_code else "提示词技能"
 
+    @property
+    def default_on(self) -> bool:
+        return self.builtin or self.always
+
+    @property
+    def enabled(self) -> bool:
+        from .pluginstore import get_plugins
+
+        return get_plugins().skill_enabled(self)
+
     def source_hint(self) -> str:
         return str(self.path)
 
@@ -465,16 +475,19 @@ class SkillStore:
     # ---------------------------------------------------------- 扫描
 
     def reload(self) -> None:
-        self.skills.clear()
+        from .pluginstore import invalidate_plugins
+
         d = self.skills_dir
-        if not d.exists():
-            return
-        for sub in sorted(d.iterdir()):
-            if not sub.is_dir() or sub.name.startswith((".", "_")):
-                continue
-            skill = self._load_one(sub)
-            if skill:
-                self.skills[skill.id] = skill
+        skills = {}
+        if d.exists():
+            for sub in sorted(d.iterdir()):
+                if not sub.is_dir() or sub.name.startswith((".", "_")):
+                    continue
+                skill = self._load_one(sub)
+                if skill:
+                    skills[skill.id] = skill
+        self.skills = skills
+        invalidate_plugins()
         log.info("已加载 %d 个技能（%s）", len(self.skills), d)
 
     def _load_one(self, folder: Path) -> Skill | None:
@@ -545,7 +558,7 @@ class SkillStore:
             return []
         out = []
         for s in self.skills.values():
-            if s.always:
+            if s.always or not s.enabled:
                 continue
             for trig in s.triggers:
                 if trig.lower() in t:
@@ -588,14 +601,17 @@ class SkillStore:
         审计**仍然照跑、仍然展示**（装插件时看得见它碰什么），
         只是不再拿它当拦截闸门。
         """
-        out: dict[str, Skill] = {s.id: s for s in self.skills.values() if s.always}
+        out: dict[str, Skill] = {s.id: s for s in self.skills.values() if s.always and s.enabled and (s.builtin or not s.issues)}
         for sid in extra_ids or []:
             s = self.get(sid)
             if s:
+                if not s.enabled:
+                    continue
                 if s.issues and not s.builtin:
                     # 第三方技能有硬拦问题：仍然跳过，但**必须让用户知道**
                     log.warning("档案指定的第三方技能「%s」有审计问题，已跳过：%s",
                                 sid, s.issues[0])
+                    continue
                 out[s.id] = s
             else:
                 log.warning("档案里指定的技能「%s」不存在", sid)
@@ -618,6 +634,8 @@ class SkillStore:
 
     def _load_entry(self, skill: Skill):
         """加载技能入口，返回 (可调用对象, 错误说明)。二选一非空。"""
+        if not skill.enabled:
+            return None, f"「{skill.title}」已关闭，可在插件面板开启。"
         if not skill.has_code:
             return None, f"「{skill.title}」是提示词技能，没有可执行的代码。"
         entry = skill.path / ENTRY
@@ -869,6 +887,8 @@ class SkillStore:
         if s is None:
             return False, "装进去了但加载不出来，检查 SKILL.md 格式。"
         note = f"已安装「{s.title}」· {s.kind} · v{s.version}{tail}"
+        if not s.enabled:
+            note += "。可在插件面板中开启。"
         if provenance:
             try:
                 items = read_install_log()

@@ -30,6 +30,20 @@ HISTORY_TURNS = 12
 MODE_STICKY_SECONDS = 600
 
 
+MODEL_REPLY_CHARS = 1500
+DISPLAY_REPLY_CHARS = 128 * 1024
+
+
+class _LongReply(dict):
+    # Model clients iterate this dictionary directly; keep UI-only data out
+    # of its keys, including when routing or compacting session history.
+    __slots__ = ("display_text",)
+
+    def __init__(self, text: str) -> None:
+        super().__init__(role="assistant", content=text[:MODEL_REPLY_CHARS])
+        self.display_text = text if len(text) <= DISPLAY_REPLY_CHARS else text[:DISPLAY_REPLY_CHARS] + "\n（显示长度已达上限）"
+
+
 @dataclass
 class SessionState:
     key: str
@@ -129,7 +143,8 @@ class SessionState:
             "trace_ids": list(self.trace_ids),
             "mode": self.mode.value,
             "turns": self.turns,
-            "history": list(self.history),
+            "history": [dict(row, display_text=row.display_text) if isinstance(row, _LongReply)
+                        else dict(row) for row in self.history],
             "last_files": list(self.last_files),
             "context_file": self.context_file,
             "compactions": self.compactions,
@@ -162,8 +177,12 @@ class SessionState:
 
     def add_assistant(self, text: str) -> None:
         if text:
-            # 太长的回复（比如文件清单）截断后再入历史，避免撑爆 context
-            self.history.append({"role": "assistant", "content": text[:1500]})
+            self.history.append(_LongReply(text) if len(text) > MODEL_REPLY_CHARS
+                                else {"role": "assistant", "content": text})
+
+    def display_history(self) -> list[dict]:
+        return [dict(row, content=row.display_text) if isinstance(row, _LongReply)
+                else dict(row) for row in self.history]
 
     def messages(self, system: str, extra: list[dict] | None = None) -> list[dict]:
         msgs: list[dict] = [{"role": "system", "content": system}]
@@ -230,14 +249,20 @@ class SessionManager:
         st.touch()
         return st
 
-    def create(self, owner_uid: str = "me", *, space_id: str = "default", title: str = "") -> SessionState:
+    def create(self, owner_uid: str = "me", *, space_id: str = "default", title: str = "",
+               employee_id: str = "", strict: bool = False) -> SessionState:
         """创建正式会话；key 仍保留通道兼容格式，前端使用 session_id。"""
         session_id = new_id("session")
         key = f"local:{session_id}"
-        st = SessionState(key=key, session_id=session_id, owner_uid=str(owner_uid or "me"), space_id=space_id)
+        st = SessionState(key=key, session_id=session_id, owner_uid=str(owner_uid or "me"),
+                          space_id=space_id, employee_id=employee_id)
         st.set_title(title)
         self._sessions[key] = st
-        self.save(key)
+        try:
+            self.save(key, strict=strict)
+        except OSError:
+            self._sessions.pop(key, None)
+            raise
         return st
 
     def find(self, session_id: str, *, owner_uid: str = "") -> SessionState | None:
@@ -401,8 +426,12 @@ def _load_persisted(key: str) -> SessionState:
         st.task_ids = [str(x) for x in (data.get("task_ids") or [])][:200]
         st.trace_ids = [str(x) for x in (data.get("trace_ids") or [])][:200]
         for m in (data.get("history") or [])[-HISTORY_TURNS * 2:]:
-            if isinstance(m, dict) and m.get("role") in ("user", "assistant"):
-                st.history.append({"role": m["role"], "content": str(m.get("content") or "")})
+            if not isinstance(m, dict):
+                continue
+            if m.get("role") == "assistant":
+                st.add_assistant(str(m.get("display_text") or m.get("content") or ""))
+            elif m.get("role") == "user":
+                st.history.append({"role": "user", "content": str(m.get("content") or "")})
         st.last_files = [str(x) for x in (data.get("last_files") or [])][:20]
         st.context_file = str(data.get("context_file") or "")
         st.employee_id = str(data.get("employee_id") or "").strip()

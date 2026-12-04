@@ -15,11 +15,17 @@ from wda.webapp import MiniApp, Response
 TOKEN = "test-only-" + "7" * 40
 
 
-async def http(app, path, method="GET", body=None, headers=None, scheme="http"):
+async def http(app, path, method="GET", body=None, headers=None, scheme="http", chunks=None):
     messages = []
 
+    parts = iter(chunks if chunks is not None else [json.dumps(body or {}).encode()])
+    current = next(parts)
+
     async def receive():
-        return {"type": "http.request", "body": json.dumps(body or {}).encode(), "more_body": False}
+        nonlocal current
+        part = current
+        current = next(parts, None)
+        return {"type": "http.request", "body": part, "more_body": current is not None}
 
     async def send(message):
         messages.append(message)
@@ -86,8 +92,30 @@ async def main():
     status, _, _ = await http(local, "/api/private", headers={"host": "127.0.0.1"})
     check(status == 200, "桌面本机模式保持无需登录")
 
+    received = []
+
+    @local.post("/api/probe")
+    @local.post("/api/upload")
+    async def body_probe(query, body):
+        received.append(body)
+        return Response.json({"ok": True})
+
+    for fragments, expected_status in (([b'{"name":'], 400), ([b'{}', b' ' * 262144], 413)):
+        status, _, _ = await http(local, "/api/probe", "POST", headers={"host": "127.0.0.1"},
+                                  chunks=fragments)
+        check(status == expected_status and not received, f"请求体异常时返回 {expected_status}，不执行业务")
+    attachment = "A" * 300000
+    status, _, _ = await http(local, "/api/upload", "POST", headers={"host": "127.0.0.1"},
+                              chunks=[b'{"data_b64":"', attachment.encode(), b'"}'])
+    check(status == 200 and received == [{"data_b64": attachment}], "普通上传支持大于 256 KiB 的分块请求")
+
     os.environ["WDA_SERVER_MODE"] = "1"
     app = MiniApp(server_token=TOKEN)
+
+    @app.get("/")
+    @app.get("/console")
+    async def shell_page(query):
+        return Response.html("<title>Team</title>")
 
     @app.get("/api/private")
     async def server_private(query):
@@ -97,6 +125,9 @@ async def main():
     async def socket(ws):
         await ws.accept()
 
+    for path in ("/", "/console"):
+        status, page, _ = await http(app, path)
+        check(status == 200 and b'data-login-page' in page, f"{path} 可直接打开登录页")
     status, payload, _ = await http(app, "/api/auth/status")
     check(status == 200 and payload["server_mode"] and not payload["authenticated"], "匿名状态接口")
     status, _, _ = await http(app, "/api/private")
@@ -119,6 +150,9 @@ async def main():
     cookie = cookie_header.split(";", 1)[0]
     status, payload, _ = await http(app, "/api/auth/status", headers={"cookie": cookie})
     check(payload["authenticated"], "登录状态可恢复")
+    for path in ("/", "/console"):
+        status, page, _ = await http(app, path, headers={"cookie": cookie})
+        check(status == 200 and page == b"<title>Team</title>", f"登录后 {path} 返回工作台")
     status, payload, _ = await http(app, "/api/private", headers={"cookie": cookie})
     check(status == 200 and payload["ok"], "登录后可访问业务接口")
     status, _, _ = await http(app, "/api/private", headers={"cookie": cookie + "x"})

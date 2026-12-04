@@ -42,6 +42,8 @@ def test_session_persist(tmpdir):
     st.context_file = "D:/项目/周报.xlsx"
     st.add_user("把周报放到桌面")
     st.add_assistant("好的，已放到桌面")
+    long_reply = "会议纪要" * 650
+    st.add_assistant(long_reply)
     m.save("local:me")
 
     path = tmpdir / "local_me.json"
@@ -61,6 +63,12 @@ def test_session_persist(tmpdir):
     check("重启后能接上话（messages 含上下文）",
           any(h["role"] == "assistant" for h in st2.messages("sys")))
 
+    check("长回复重启后可完整回放", st2.display_history()[-1]["content"] == long_reply)
+    check("模型上下文继续使用精简回复", st2.messages("sys")[-1] == {
+        "role": "assistant", "content": long_reply[:1500],
+    })
+    check("旧格式的短回复仍可回放", st2.display_history()[1]["content"] == "好的，已放到桌面")
+
     # all() 能列出盘上有、内存没有的会话
     m3 = SessionManager()
     m3._persist_dir = lambda: tmpdir  # type: ignore[assignment]
@@ -68,6 +76,7 @@ def test_session_persist(tmpdir):
 
     # 「重来」= 盘上也清
     m3.get("local:me").clear_history()
+    check("清空对话也清空完整回放", m3.get("local:me").display_history() == [])
     m3.drop("local:me")
     check("drop 后盘上清除", not (tmpdir / "local_me.json").exists())
 

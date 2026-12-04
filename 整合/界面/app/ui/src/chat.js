@@ -14,6 +14,7 @@ import {
   withdrawQueuedText,
 } from './composer-area.js'
 import { revokeUrl } from './failed-send-bar.js'
+import { nativeKernel } from './api.js'
 import { ChatErrorBoundary } from './error-boundary.js'
 import { queueRowText } from './queue-dock.js'
 import { createClassicSessionData } from './classic-session-data.js'
@@ -438,6 +439,12 @@ export function Chat({ sessionId, team, registry, classic = false, onViewingSuba
       // Ownership of previewUrls transfers here: if pending already cleared (e.g. fast SSE or
       // rollover before React committed a re-render), revoke immediately via `entry.removed`.
       entry.settled = true
+      // The native transcript records inbox filenames as text. Its confirmed
+      // rows have no DSH attachment blocks to match against a pending file chip.
+      if (nativeKernel() && items.length && !entry.removed) {
+        entry.removed = true
+        setPending(list => list.filter(item => item !== entry))
+      }
       if (entry.removed) revokeEntryUrls(entry)
     } catch (error) {
       if (typeof cancelSent === 'function') cancelSent()

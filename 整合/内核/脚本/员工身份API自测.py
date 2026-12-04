@@ -60,6 +60,9 @@ class Sessions:
     def __init__(self) -> None:
         self.items: dict[str, SessionState] = {}
 
+    def find(self, session_id: str, *, owner_uid: str) -> SessionState | None:
+        return next((st for st in self.items.values() if st.session_id == session_id), None)
+
     def get(self, key: str) -> SessionState:
         if key not in self.items:
             self.items[key] = SessionState(key)
@@ -78,8 +81,10 @@ async def main() -> int:
     ordinary = sessions.get("local:ordinary-user")
     pushed: list[tuple[str, str, str]] = []
 
-    async def push_user(text: str, uid: str = "", channel: str = "local", employee_id: str = "") -> None:
+    async def push_user(text: str, uid: str, employee_id: str, session_id: str, turn_id: str) -> str:
         pushed.append((text, uid, employee_id))
+        check("回填保留原会话", session_id == sessions.get(f"local:{uid}").key)
+        return turn_id or "test-turn"
 
     agent = SimpleNamespace(sessions=sessions, push_user=push_user)
     adapter = LocalWSAdapter(MessageBus(), cfg)
@@ -125,9 +130,11 @@ async def main() -> int:
 
             status, body = await asyncio.to_thread(
                 post_json,
-                base,
-                {"ask_id": bound_ask.id, "picked": "A"},
+                base.split("?")[0],
+                {"uid": "api-user", "session_id": bound.session_id, "ask_id": bound_ask.id,
+                 "picked": "A", "turn_id": "question-followup"},
             )
+            check("响应沿用客户端轮次编号", body.get("turn_id") == "question-followup")
             check("缺少 employee_id 时恢复会话员工并成功", status == 200 and body.get("ok") is True)
             check("正确员工回填携带原身份", pushed == [("【已确认】绑定员工的问题\n\n你的回答：\n✓ A\n  B", "api-user", "code_engineer")])
             check("正确回答后 Ask 被消费", inbox.get_by_id("local:api-user", bound_ask.id, "code_engineer") is None)

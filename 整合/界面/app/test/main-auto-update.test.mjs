@@ -39,13 +39,17 @@ test('saved autoUpdate=false skips startup check, lets manual check/download run
     return Promise.resolve(['installer.exe'])
   }
 
-  await startApp()
+  process.env.AT_UPDATE_URL = 'https://updates.example.invalid/agentteam/'
+  const feeds = []
+  updater.setFeedURL = feed => { feeds.push(feed) }
+  await startApp({ kernel: 'agentteam' })
   await waitFor(() => window() !== undefined, 'open the window')
   await waitFor(() => state.tray !== undefined, 'build the tray')
   const win = window()
   hostState.release()
   await handOff()
 
+  assert.deepEqual(feeds, [{ provider: 'generic', url: process.env.AT_UPDATE_URL }])
   assert.equal(updaterState.checks, 0, 'no startup check when autoUpdate is off')
   assert.equal(updaterState.autoDownload, false)
   assert.equal(updaterState.autoInstallOnAppQuit, false)

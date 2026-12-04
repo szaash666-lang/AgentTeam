@@ -106,7 +106,7 @@ const apiStubPlugin = {
       loader: 'js',
     }))
     bundler.onLoad({ filter: /^feed-stub$/, namespace: 'lock' }, () => ({
-      contents: 'export const openFeed = (cb) => { globalThis.__lockFeed = cb; return () => { globalThis.__lockFeedClosed = true } }',
+      contents: 'export const nativeKernel = () => false\nexport const uploadChatFile = () => { throw new Error("Unexpected native upload in DSH") }\nexport const openFeed = (cb) => { globalThis.__lockFeed = cb; return () => { globalThis.__lockFeedClosed = true } }',
       loader: 'js',
     }))
   },

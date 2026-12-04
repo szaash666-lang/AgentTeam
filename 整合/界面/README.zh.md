@@ -8,6 +8,33 @@
 
 DS Bot 是一个基于 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（简称 DSH）的开源项目，提供独立桌面应用和 DSH 插件两种形态。它将 DSH 转化为一支持久化的 Bot 团队，你可以创建、交流并与它们一起工作。
 
+## 构建 AgentTeam 桌面版或移动端界面
+
+从仓库根目录运行 `python 整合/启动.py` 即可在浏览器打开工作台。首次运行会准备 Python 环境。有 `app/ui/dist/` 时加载完整 React 页面，否则使用仓库自带的轻量界面。MCP、知识库和插件操作都由当前 AgentTeam 内核处理。
+
+两个界面共用 DS Bot v0.4.6 的源码，固定提交为 `5af851bb634f97f6db3c12bc08d0bd68204ec292`。装好 Git 和 Node 24 后，在当前目录运行以下命令。第一条命令将源码取到 `ds-bot/`，已有的本地副本会保留。
+
+```sh
+node scripts/prepare-ds-bot.mjs
+```
+
+构建 React 桌面界面，产物写入 `app/ui/dist/`。
+
+```sh
+npm ci --prefix app
+npm run build --prefix app
+```
+
+独立打包的 Electron 应用需要已安装的 AgentTeam 内核。将 `AT_ROOT` 设为含有 `启动.py` 的内核目录，安装所需 Python 依赖。也可以用 `WDA_PYTHON` 指定解释器。打包版只在设置 `AT_UPDATE_URL` 后检查指定地址的更新。Windows 和 AppImage 使用 electron-updater 的 generic 更新源，macOS 和 Linux deb 使用 GitHub Releases 格式的 JSON 更新源。
+
+构建移动端的 Expo 网页版时，先安装共享连接包。
+
+```sh
+npm ci --prefix link
+npm ci --prefix mobile
+npm run export:web --prefix mobile
+```
+
 ## 赞助
 
 <table>

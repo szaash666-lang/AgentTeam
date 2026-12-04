@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>DS Bot</title>
+<title>AgentTeam · DS Bot</title>
 <style>
   :root {
     --bt-main: #fcfcfc;
@@ -111,10 +111,66 @@
   .themes { padding: 0 28px; flex-wrap: wrap; }
   .error { margin: 12px 28px 0; color: #e02135; }
   .spread { padding-left: 0; padding-right: 0; }
+  .nav { text-decoration: none; color: inherit; }
+  .nav.link, .sessions .nav { display: block; overflow-wrap: anywhere; }
+  .nav:hover, .nav:focus-visible { background: var(--bt-card); }
+  .log { align-items: flex-start; }
+  .msg { overflow-wrap: anywhere; max-width: min(90%, 720px); }
+  .side h2 { font-size: 12px; font-weight: 500; }
+  .talk [hidden] { display: none; }
+  button:disabled { opacity: .55; cursor: default; }
+  .status { font-size: 13px; }
+  header { flex-wrap: wrap; }
+  @media (max-width: 680px) {
+    .shell { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); height: 100dvh; }
+    .side { max-height: 26vh; padding: 8px; border-right: 0; border-bottom: 1px solid var(--bt-line); }
+    .side h2, .side .brand { margin: 0; padding: 2px 8px; }
+    .sessions, .tools { display: flex; overflow-x: auto; flex-shrink: 0; }
+    .sessions .nav, .tools .nav { width: auto; max-width: 180px; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; flex-shrink: 0; }
+    .talk header, .log, .composer { padding: 10px 12px; }
+  }
 </style>
 </head>
 <body>
-<div id="root"></div>
+<div id="root" class="shell">
+  <aside class="side">
+    <div class="brand"><strong>AgentTeam</strong><span>DS Bot</span></div>
+    <button class="nav add" id="create-session" disabled>＋ 新建会话</button>
+    <h2 class="label">会话</h2>
+    <nav class="sessions" aria-label="会话"></nav>
+    <h2 class="label">群聊</h2>
+    <nav class="sessions rooms" aria-label="群聊"></nav>
+    <details><summary>新建群聊</summary>
+      <form id="create-group"><label>群名<input name="name" maxlength="80" required></label>
+        <fieldset><legend>成员</legend><span>主管</span><div class="employees"></div></fieldset>
+        <button type="submit">创建</button></form>
+    </details>
+    <h2 class="label">工作台</h2>
+    <nav class="tools" aria-label="工作台">
+      <a class="nav link" href="/console?view=employees">数字员工</a>
+      <a class="nav link" href="/console?view=forum">聊天室</a>
+      <a class="nav link" href="/console?view=mcp&amp;section=servers">MCP 连接器</a>
+      <a class="nav link" href="/console?view=library">知识库</a>
+      <a class="nav link" href="/console?view=plugins">插件</a>
+      <a class="nav link" href="/console?view=settings">设置</a>
+    </nav>
+  </aside>
+  <main class="main">
+    <section class="talk">
+      <header><h1>对话</h1><span class="status" role="status">正在连接…</span></header>
+      <p class="error" role="alert" hidden></p>
+      <div class="log" role="log" aria-label="聊天记录"></div>
+      <form class="composer">
+        <textarea aria-label="消息" placeholder="输入消息…" maxlength="8000"></textarea>
+        <div class="row">
+          <a href="/console?view=chat">完整对话工作台</a>
+          <button type="button" id="abort-turn" hidden>停止</button>
+          <button type="submit" disabled>发送</button>
+        </div>
+      </form>
+    </section>
+  </main>
+</div>
 <script type="module">
 import { bootShell } from '/shell/agentteam-bridge.js'
 bootShell(document.querySelector('#root'))

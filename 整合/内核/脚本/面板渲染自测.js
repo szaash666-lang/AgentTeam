@@ -48,7 +48,8 @@ function mkEl(tag) {
     append(...cs) { cs.forEach(c => e._kids.push(c)); },
     removeChild(c) { const i = e._kids.indexOf(c); if (i >= 0) e._kids.splice(i, 1); },
     replaceChildren(...cs) { e._kids = cs; },
-    remove() {},
+    remove() {}, close() {}, before() {},
+    get childNodes() { return e._kids; },
     // 布局内核（AppFrame）会用到的元素能力 —— 缺了就是沙箱不全，不是页面坏
     toggleAttribute() {}, setAttribute() {}, getAttribute() { return null; },
     removeAttribute() {},
@@ -91,7 +92,7 @@ const sandbox = {
     addEventListener() {},
     documentElement: mkEl('html'),
   },
-  window: { __view: 'chat', location: { protocol: 'http:' }, addEventListener() {}, matchMedia: () => ({ matches: false, addEventListener() {} }) },
+  window: { __view: 'chat', __connectorSection: 'servers', location: { protocol: 'http:' }, addEventListener() {}, matchMedia: () => ({ matches: false, addEventListener() {} }) },
   location: { protocol: 'http:', href: 'http://127.0.0.1:8848/' },
   localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
   sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
@@ -105,6 +106,11 @@ const sandbox = {
   // ↓ index.html 里那些真实的全局工具函数，抽出来的面板要用它们。
   // 漏一个就是 "X is not defined" —— 那是测试沙箱不全，不是页面坏。
   $: id => byId(id),
+  forumTimer: null, qrFingerprint: '',
+  __pageRenderGeneration: 0, __pageRenderQueue: Promise.resolve(),
+  URLSearchParams,
+  CONNECTOR_SECTIONS: [{ key: 'servers', label: 'MCP 工具' }],
+  fmtNum: n => (n || 0).toLocaleString('en-US'),
   // 页面顶部那批 DOM 引用（第 844 行附近一次性取的）。
   // 缺一个就报 "X is not defined" —— **一次性补齐，别一个一个试**，
   // 我补到第四个才反应过来该看源码把它们全列出来。
@@ -157,7 +163,7 @@ function extractBody(names, fname) {
   // 少了 function 关键字会变成裸函数表达式 → 语法错，
   // 而报错指向那个看起来完全正常的函数名，**非常误导**。
   return (m[2] ? 'async ' : '') + 'function ' + (fname || 'f') + m[3] + ' '
-    + code.slice(m[0].indexOf('{'));
+    + code.slice(m[0].length - 1);
 }
 
 function extract(names) {
@@ -175,7 +181,7 @@ function extract(names) {
         // 后半段变成顶层代码，报 ``a is not defined``，
         // 而**页面本身完全正常**。排查方向被带偏了很久。
         const ob = L.indexOf('{'), cb = L.lastIndexOf('}');
-        if (ob >= 0 && cb > ob) inline = L.trim();
+        if (ob >= 0 && cb > ob && L.trimEnd().endsWith('}')) inline = L.trim();
         else start = i;
         break;
       }
@@ -336,7 +342,10 @@ try {
     'openDeviceSkillModal', 'renderDeviceSkillPreview',
     'renderMarketView', 'renderSettingsView', 'currentView',
     'renderSide', 'showConnHint', 'clearConnHint', 'prefill',
-    'renderTopbar', 'renderPanel', 'el', 'note', 'esc', '_pad',
+    'renderTopbar', 'renderPanel', 'el', 'textEl', 'note', 'esc', '_pad',
+    'renderQr', 'mkRenderAudit', 'employeeItems', 'activeEmployeeId',
+    'api', 'panelMcpServers', 'stopForumPoll', 'closeForumComposer',
+    'panelForum', 'panelPlugins', 'panelPrivacy',
     'mkIcon', 'addSys', 'clearPending',
     // renderSide 的直接依赖（它会建任务分组，点新建要走 newTask）
     'newTask',
@@ -431,7 +440,8 @@ try {
 }
 
 const api = sandbox.__api;
-if (!coreLoadFailed) {
+async function runPanels() {
+  if (coreLoadFailed) return;
 
   // ---------------------------------------------------------------- 逐个面板
   console.log('\n---- 逐个面板渲染（抓抛异常）----');
@@ -442,7 +452,13 @@ if (!coreLoadFailed) {
     sandbox.PANEL = p;
     sandbox.window.__panelTarget = host;
     try {
-      api[p]();
+      if (p === 'panelMcp') {
+        api[p](host);
+        await new Promise(setImmediate);
+        check('MCP 状态接口完成后显示连接清单', host._allText().includes('MCP 接入'));
+      } else {
+        await api[p]();
+      }
       const text = host._allText().trim();
       check(p + ' 渲染不抛异常', true);
       check(p + ' 产出了内容', text.length > 0 || host._kids.length > 0,
@@ -457,6 +473,7 @@ if (!coreLoadFailed) {
   for (const v of ['market', 'mcp', 'tools', 'library', 'schedule', 'profile', 'chat']) {
     try {
       api.switchView(v);
+      await new Promise(setImmediate);
       check("switchView('" + v + "') 真的切换了", sandbox.window.__view === v,
         '实际停在 ' + sandbox.window.__view);
     } catch (e) {
@@ -551,9 +568,8 @@ if (!coreLoadFailed) {
   //
   // 正解：页面级语法检查用下面这个独立检查（它读整个 script，权威），
   // 面板级测试只覆盖抽取器能可靠处理的那批函数。
-} else {
-  console.log('  （RENDER-CORE 加载失败，跳过面板级测试）');
 }
+
 console.log('\n---- 询问（AI 不确定时问人）----');
 check('有询问卡片渲染函数', /function\s+renderAskCard\s*\(/.test(src));
 check('卡片在消息流里渲染（不是弹窗）',
@@ -568,7 +584,10 @@ check('补充框是选填（placeholder 说明可留空）',
 check('提交走独立接口', /api\/ask\/answer/.test(src));
 check('没勾选时不给发（要有提示）', /先勾一个|请先选择|至少选一个/.test(src));
 
-report();
+runPanels().then(report).catch(error => {
+  check('面板检查完成', false, error.message);
+  report();
+});
 
 function report() {
   console.log('\n----------------------------------');

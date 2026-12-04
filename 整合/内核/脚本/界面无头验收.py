@@ -132,6 +132,15 @@ def make_probe(source: str, path: Path) -> None:
       return response({ok:true, user_code:'ABCD-EFGH', verification_uri:'https://github.com/login/device', interval:2});
     }
     if (u === '/api/connectors/poll') { connectorCalls.push(u); return response({state:'waiting'}); }
+    if (u === '/api/mcp') {
+      connectorCalls.push(u);
+      return response({ok:true, servers:[{name:'test-mcp', enabled: window.__testMcpEnabled ?? true}], tools:[]});
+    }
+    if (u === '/api/mcp/toggle') {
+      connectorCalls.push(u);
+      window.__testMcpEnabled = JSON.parse(options.body).enabled;
+      return response({ok:true, enabled:window.__testMcpEnabled});
+    }
     if (u === '/api/mcp/presets') { connectorCalls.push(u); return response({presets:[]}); }
     if (u === '/api/mail') { connectorCalls.push(u); return response({...mailbox}); }
     if (u === '/api/mail/config') {
@@ -779,6 +788,14 @@ def make_probe(source: str, path: Path) -> None:
   await sleep(60);
   check('MCP 工具切换内容，不滚到账号或邮箱', section('servers')?.getAttribute('aria-pressed') === 'true'
     && !!q('#pv-body .mcp-diagnostics') && !q('#pv-body input[type=password]') && window.__connectorCalls.includes('/api/mcp/presets'));
+  const mcpSwitch = () => q('#pv-body .mcp-toggle');
+  check('MCP 开关读取真实状态', mcpSwitch()?.getAttribute('aria-pressed') === 'true');
+  mcpSwitch()?.click();
+  await sleep(100);
+  check('MCP 关闭持久化并重新读取', window.__testMcpEnabled === false && mcpSwitch()?.getAttribute('aria-pressed') === 'false');
+  mcpSwitch()?.click();
+  await sleep(100);
+  check('MCP 能再次开启', window.__testMcpEnabled === true && mcpSwitch()?.getAttribute('aria-pressed') === 'true');
   check('连接器分类按钮完整可见，内容没有横向滚动', qa('.connector-sections button').every(inside)
     && q('#pv-body').scrollWidth <= q('#pv-body').clientWidth + 1);
   q('#tb-back')?.click();

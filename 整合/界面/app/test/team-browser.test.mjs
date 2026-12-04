@@ -8,7 +8,7 @@ import { build } from 'esbuild'
 const stubs = {
   'cells.js': 'export const workPhrase = () => ""\n',
   'api.js': 'export const call = (...args) => globalThis.__testCall(...args)\n',
-  'ui-api.js': 'export const openFeed = () => () => {}\n',
+  'ui-api.js': 'export const nativeKernel = () => false\nexport const uploadChatFile = () => { throw new Error("Unexpected native upload in DSH") }\nexport const openFeed = () => () => {}\n',
 }
 
 const entryCode = `
@@ -906,7 +906,7 @@ test('App unmounts .dsb-mobile-menu while narrow drawer is open and restores foc
     'text.js': 'export const MENTION_ORIGIN = "https://bot.mention.invalid/"; export const currentPart = x => x?.sessionId ?? x?.id ?? ""',
     'themes.js': 'export const allThemes = () => ({ deepseek: {} }); export const effectsOf = () => "full"; export const flatWidthOf = () => 100; export const layoutOf = () => "bubbles"; export const themeCss = () => ""; export const themesOf = () => ({}); export const widthOf = () => 100',
     'appearance.js': 'export const appearanceCss = () => ""; export const onSafeAppearance = () => () => {}; export const pictureUrl = () => ""; export const safeAppearance = () => false; export const watchSafeAppearance = () => () => {}',
-    'api.js': 'export const call = async () => ({})',
+    'api.js': 'export const call = async () => ({})\nexport const nativeKernel = () => false',
     'shared-appearance.js': 'export const readAppearance = () => ({})',
     'mode.js': 'export const paintMode = () => {}',
     'chat.js': 'export const Chat = () => null',

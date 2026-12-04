@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import html
+import hashlib
 import json
 import re
 import time
@@ -210,6 +211,33 @@ def extract_json(text: str) -> dict[str, Any]:
                 return item
         raise ValueError(f"模型返回的 JSON 数组里没有对象：{str(obj)[:300]}")
     raise ValueError(f"模型返回的 JSON 顶层不是对象（是 {type(obj).__name__}）")
+
+
+def _wire_tool_name(name: str) -> str:
+    """OpenAI-compatible names must be ASCII and at most 64 characters."""
+    if re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", name) and not name.startswith("attool_"):
+        return name
+    slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", name)[:32]
+    digest = hashlib.sha256(name.encode("utf-8")).hexdigest()[:24]
+    return f"attool_{slug}_{digest}"
+
+
+def _wire_function(item: dict[str, Any]) -> dict[str, Any]:
+    fn = item.get("function")
+    if not isinstance(fn, dict) or not fn.get("name"):
+        return item
+    return {**item, "function": {**fn, "name": _wire_tool_name(fn["name"])}}
+
+
+def _wire_tool_history(messages: list[Message]) -> list[Message]:
+    history = []
+    for msg in messages:
+        if msg.get("tool_calls"):
+            msg = {**msg, "tool_calls": [_wire_function(call) for call in msg["tool_calls"]]}
+        if msg.get("role") in {"function", "tool"} and msg.get("name"):
+            msg = {**msg, "name": _wire_tool_name(msg["name"])}
+        history.append(msg)
+    return history
 
 
 def _text_tool_calls(text: str, tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -748,7 +776,7 @@ class AIClient:
 
         payload: dict[str, Any] = {
             "model": model,
-            "messages": adapted,
+            "messages": _wire_tool_history(adapted),
             "temperature": temp,
             "top_p": self.endpoint.top_p,
             "stream": False,
@@ -786,12 +814,19 @@ class AIClient:
         payload[key] = mt
 
         # 原生 function calling：传了就用接口的 tool_calls，不走"输出 JSON 文本"那套土办法
+        local_tool_names: dict[str, str] = {}
         if send_tools and not self._tools_unsupported:
             # 端点声明不支持就退回文本协议（提示词里写 JSON），别把请求打崩
             if not getattr(self.preset, "supports_tools", True):
                 warnings.append("该端点未声明支持原生工具调用，已退回文本方式。")
             else:
-                payload["tools"] = send_tools
+                wire_tools = [_wire_function(tool) for tool in send_tools]
+                local_tool_names = {
+                    wire["function"]["name"]: local["function"]["name"]
+                    for wire, local in zip(wire_tools, send_tools)
+                    if wire.get("function", {}).get("name")
+                }
+                payload["tools"] = wire_tools
                 payload["tool_choice"] = "auto"
 
         # 推理强度：调用方显式指定优先，否则用配置。
@@ -931,9 +966,13 @@ class AIClient:
                 "args": args,
             })
         if not parsed_calls and send_tools:
-            parsed_calls = _text_tool_calls(text, send_tools)
+            parsed_calls = (_text_tool_calls(text, payload.get("tools") or [])
+                            or _text_tool_calls(text, send_tools))
             if parsed_calls:
                 warnings.append("模型把工具调用写成文本，已按本次工具清单恢复。")
+
+        for call in parsed_calls:
+            call["name"] = local_tool_names.get(call["name"], call["name"])
 
         return ChatResult(
             text=strip_code_fence(text) if json_mode else text,

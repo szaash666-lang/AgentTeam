@@ -27,7 +27,7 @@ import { layoutOf, thinkingShown } from '../../../ds-bot/src/client/themes.js'
 import { FailureCell, failureText } from '../../../ds-bot/src/client/turn-error.js'
 import { ViaTag, contentParts, mentionableBots } from '../../../ds-bot/src/client/user-message.js'
 import { AnsweredReply } from '../../../ds-bot/src/client/widget-cell.js'
-import { openSessionFollow } from './api.js'
+import { nativeKernel, openSessionFollow } from './api.js'
 import { claimPrefetchedSessionFollow } from './boot-prefetch.js'
 import { ComputerToolView, isComputerToolName } from './browser-computer-tool-views.js'
 import { ClassicFeedbackActions, ClassicFeedbackDialog, useSessionFeedback } from './classic-feedback.js'
@@ -1394,6 +1394,17 @@ const TurnTailRow = memo(function TurnTailRow({ row, sessionId, useRoster, actio
 
 const EMPTY_SPEAKERS = new Set()
 
+function EarlierSessionParts(props) {
+  const [expanded, setExpanded] = useState(false)
+  if (!nativeKernel()) return h(EarlierParts, props)
+  return h('div', null,
+    h('button', {
+      type: 'button', className: 'bt-soft bt-soft-sm', 'aria-expanded': expanded,
+      onClick: () => setExpanded(value => !value),
+    }, t('Earlier messages')),
+    expanded ? h(EarlierParts, props) : null)
+}
+
 function wrapEarlierBotReply(reply, sessionId, key) {
   return h(MarkdownImageSession.Provider, { value: sessionId, key }, reply)
 }
@@ -1416,7 +1427,7 @@ function renderTranscriptRows({
     if (row.kind === 'part-start') {
       prevTime = undefined
       return [canLoadEarlierParts
-        ? h(EarlierParts, {
+        ? h(EarlierSessionParts, {
           key: row.key,
           sessionId,
           roster,
@@ -1936,7 +1947,7 @@ export function SessionTranscript({
   }) : null
 
   return [
-    ...(showTopEarlierParts ? [h(EarlierParts, {
+    ...(showTopEarlierParts ? [h(EarlierSessionParts, {
       key: `earlier-parts:${sessionId}`,
       sessionId,
       roster,

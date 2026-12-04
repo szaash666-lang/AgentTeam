@@ -31,6 +31,7 @@ sys.path.insert(0, _ROOT)
 
 from wda.ai.client import _REASONING_TOKEN_FLOOR, AIClient  # noqa: E402
 from wda.ai.model_profile import profile_for  # noqa: E402
+from wda.ai.providers import ResolvedEndpoint  # noqa: E402
 
 PASS = 0
 FAIL = 0
@@ -126,7 +127,10 @@ def main() -> int:
     AIClient._post_stream = fake_stream
     try:
         async def ask(model: str, max_tokens: int | None):
-            c = AIClient()
+            c = AIClient(ResolvedEndpoint(
+                provider_id="custom", provider_label="本地测试", base_url="http://127.0.0.1",
+                model=model, api_key="offline-fixture", temperature=0.7, top_p=1.0,
+            ))
             c._stream_ok = True
             await c.chat([{"role": "user", "content": "hi"}], model=model,
                          max_tokens=max_tokens, allow_offline=False)

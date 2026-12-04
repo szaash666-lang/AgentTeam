@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
@@ -21,7 +22,7 @@ def check(name: str, ok: bool, detail: str = "") -> None:
 
 
 from wda import research  # noqa: E402
-from wda.knowledge import KnowledgeIndex, get_index  # noqa: E402
+from wda.knowledge import KnowledgeIndex, get_index, write_memory_document  # noqa: E402
 from wda.spaces import get_spaces  # noqa: E402
 from wda.toolkit import _employee_tool_policy, _knowledge_search, local_schemas  # noqa: E402
 
@@ -51,6 +52,21 @@ with tempfile.TemporaryDirectory(prefix="agentteam-knowledge-") as tmp:
     index_path.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
     old_rows = index.search("准确率", limit=5)
     check("旧索引无向量仍可检索", bool(old_rows) and "准确率" in old_rows[0]["text"])
+
+    hidden = root / ".context" / "bus.json"
+    hidden.parent.mkdir()
+    hidden.write_text("内部资料", encoding="utf-8")
+    raw["files"][".context/bus.json"] = raw["files"]["研究笔记.md"]
+    index_path.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+    check("旧索引里的内部文件无法检索", all(
+        row["source"]["rel"] != ".context/bus.json" for row in index.search("准确率")
+    ))
+    status = index.refresh()
+    check("刷新排除内部目录", status["files"] == 1 and status["removed"] == 1)
+    documents = ["第一份记忆", "第二份记忆"]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        saved = list(pool.map(lambda text: write_memory_document(root, text), documents))
+    check("并发生成记忆文档保留两份内容", [path.read_text(encoding="utf-8") for path in saved] == documents)
 
     spaces = get_spaces()
     space = spaces.active("me")

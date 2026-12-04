@@ -55,7 +55,7 @@ def workflow_skill_options() -> dict[str, Any]:
     from .skills import get_skills
 
     return {s.id: s for s in get_skills().list()
-            if s.instructions.strip() and (not s.issues or s.builtin)}
+            if s.enabled and s.instructions.strip() and (not s.issues or s.builtin)}
 
 
 def _text(value: Any, label: str, limit: int) -> str:

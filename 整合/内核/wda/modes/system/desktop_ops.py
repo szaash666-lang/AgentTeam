@@ -601,91 +601,42 @@ def find_files(root: str = "", pattern: str = "*", *, limit: int = 40) -> OpResu
 RECYCLE_DIR = ROOT / "数据" / "回收站"
 
 
-def _to_recycle(p: Path) -> OpResult | None:
-    """把文件/目录移到回收站。成功返回 OpResult，失败返回 None。
-
-    ## 为什么要自建，而不是用 Windows 回收站
-
-    试过 `SHFileOperationW`(FO_DELETE + FOF_ALLOWUNDO)，实测：
-    **返回 2（声称失败），但文件真的被删了**。
-    这就是「返回码和实际状态矛盾」—— 按返回码判断会把一次成功的删除
-    报成失败，用户以为没删，结果文件已经没了。
-    更糟的是它到底进没进系统回收站，**没法从返回值判断**。
-
-    所以自建：目录自己管、清单写清楚、恢复就是移回去。
-    丢不了，也不会有「以为没删其实删了」这种事。
-
-    ## 代价
-
-    1. 不占系统回收站的配额（用户自己删的东西不会把它填满）
-    2. 跨盘移动改成了复制+删除（大文件慢一点，但可靠）
-    3. 恢复要通过本程序（不能直接在资源管理器里翻出来）——
-       所以清单里写清楚「怎么捞回来」
-    """
+def move_to_recycle(p: Path) -> OpResult:
+    """先保存恢复所需的元数据，再移动文件。移动失败时保留可用的副本。"""
     try:
         RECYCLE_DIR.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        # 同名文件不撞车：加 4 位随机
-        tag = os.urandom(2).hex()
-        dest = RECYCLE_DIR / f"{stamp}-{tag}-{p.name}"
-        i = 1
-        while dest.exists():
-            dest = RECYCLE_DIR / f"{stamp}-{tag}-{i}-{p.name}"
-            i += 1
-
-        if p.is_dir():
-            shutil.move(str(p), str(dest))
-            kind = "目录"
-        else:
-            shutil.move(str(p), str(dest))
-            kind = "文件"
-
-        # 写一份清单：光有文件不知道原来叫什么、原来是干什么的
+        dest = RECYCLE_DIR / f"{stamp}-{os.urandom(8).hex()}-{p.name}"
+        meta = RECYCLE_DIR / f"{dest.name}.json"
+        kind = "目录" if p.is_dir() else "文件"
+        with meta.open("x", encoding="utf-8") as stream:
+            json.dump({
+                "原路径": str(p), "原名": p.name, "类型": kind,
+                "删除时间": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            }, stream, ensure_ascii=False, indent=2)
         try:
-            meta = RECYCLE_DIR / f"{dest.name}.json"
-            meta.write_text(
-                json.dumps({
-                    "原路径": str(p),
-                    "原名": p.name,
-                    "类型": kind,
-                    "删除时间": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                    "怎么恢复": "对 Agent 说「把回收站里的 xxx 恢复」",
-                }, ensure_ascii=False, indent=2),
-                encoding="utf-8")
-        except OSError:
-            pass      # 清单写不了不影响删除本身
-
-        return OpResult(
-            True,
-            f"已移到回收站：{p.name}（{kind}）。"
-            f"说「恢复 {p.name}」就能找回来。",
-            data={"path": str(p), "recycle": str(dest), "recoverable": True})
+            shutil.move(str(p), str(dest))
+        except (OSError, shutil.Error):
+            # 跨盘复制可能已经留下部分内容，保留它及其清单供检查。
+            if not os.path.lexists(dest):
+                meta.unlink(missing_ok=True)
+            raise
     except (OSError, shutil.Error) as exc:
-        # 移不动就退回真删 —— 但要说清楚「这次找不回来了」
-        log.warning("移到回收站失败，退回真删：%s", exc)
-        return None
+        log.warning("移到回收站失败：%s", exc)
+        return OpResult(False, f"移到回收站失败：{exc}")
+
+    return OpResult(
+        True, f"已移到回收站：{p.name}（{kind}）。说「恢复 {p.name}」就能找回来。",
+        data={"path": str(p), "recycle": str(dest), "recoverable": True})
 
 
 def _recycle_items() -> list[Path]:
-    """回收站里所有项。**文件和目录都算**。
-
-    >> 这里原来只认目录，是我的错 <<
-    shutil.move 一个文件过去之后，它在回收站里就**是个文件**，
-    不是目录。我按 `d.is_dir()` 过滤，于是「删除成功了但列表是空的」。
-    这种失败最糟：动作报告成功，状态查询说没有 —— 用户完全懵了。
-
-    判据：以 `.json` 结尾的是清单，其余都是内容。
-    """
+    """通过配套清单识别内容；JSON 文件本身也可以被回收。"""
     if not RECYCLE_DIR.is_dir():
         return []
-    out: list[Path] = []
-    for d in RECYCLE_DIR.iterdir():
-        if d.suffix == ".json":
-            continue                      # 那是清单，不是内容
-        if d.name.startswith("."):
-            continue
-        out.append(d)
-    return out
+    return [p for p in RECYCLE_DIR.iterdir()
+            if not p.name.startswith(".") and
+            (p.suffix != ".json" or (RECYCLE_DIR / f"{p.name}.json").is_file())]
 
 
 def _find_recycle(key: str) -> list[Path]:
@@ -762,7 +713,11 @@ def restore_recycle(name: str) -> OpResult:
                 for d in cand_dirs[:8]))
     src = cand_dirs[0]
     meta_data = _read_meta(src)
-    dest = Path(meta_data.get("原路径") or (ROOT / src.name))
+    if not meta_data.get("原路径"):
+        return OpResult(False, f"缺少原路径，请手动恢复回收站中的 {src}。")
+    dest = Path(meta_data["原路径"])
+    if os.path.lexists(dest):
+        return OpResult(False, f"原位置已被占用：{dest}。请先移开同名项目，再恢复。")
     try:
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(src), str(dest))
@@ -967,22 +922,7 @@ def delete_path(path: str, *, recursive: bool = False) -> OpResult:
         except PermissionError:
             return OpResult(False, f"没有权限：{p}")
 
-    r = _to_recycle(p)
-    if r is not None:
-        return r
-
-    # 回收站放不下才真删 —— 这条路要明确说「找不回来了」
-    try:
-        if p.is_dir():
-            shutil.rmtree(p)
-        else:
-            p.unlink()
-    except OSError as exc:
-        return OpResult(False, f"删除失败：{exc}")
-    return OpResult(
-        True,
-        f"已永久删除 {p.name}（**没进回收站，找不回来**）",
-        data={"path": str(p), "recoverable": False})
+    return move_to_recycle(p)
 
 
 # ------------------------------------------------------------------ 截图

@@ -122,6 +122,35 @@ check("恢复后不再出现在列表里",
       "重要报告" not in after or "重要报告" not in before,
       f"恢复后：{after[:120]}")
 
+# JSON 文件既可以是内容，也可以是清单，恢复时必须区分。
+with tempfile.TemporaryDirectory(dir=ws) as temp:
+    from unittest.mock import patch
+    from wda.coding.tools import ToolBox, ToolCall
+    from wda.coding.workspace import Workspace
+    import asyncio
+
+    path = Path(temp) / "回收测试.json"
+    path.write_text("原始数据", encoding="utf-8")
+    selected = D.delete_path(str(path))
+    check("JSON 文件可回收", selected.ok)
+    if selected.ok:
+        path.write_text("新的同名文件", encoding="utf-8")
+        check("同名文件保留且可以重试", not D.restore_recycle(path.name).ok
+              and path.read_text(encoding="utf-8") == "新的同名文件")
+        path.unlink()
+        check("JSON 原件可以恢复", D.restore_recycle(path.name).ok
+              and path.read_text(encoding="utf-8") == "原始数据")
+    box = ToolBox(Workspace(Path(temp)))
+    with patch.object(D.shutil, "move", side_effect=OSError("模拟回收站已满")):
+        check("系统工具回收失败时保留原文件", not D.delete_path(str(path)).ok
+              and path.read_text(encoding="utf-8") == "原始数据")
+        result = asyncio.run(box.run(ToolCall("delete_file", {"path": path.name})))
+        check("代码工具回收失败时保留原文件", not result.ok and "回收站" in result.text
+              and path.read_text(encoding="utf-8") == "原始数据")
+    with patch.object(D, "RECYCLE_DIR", path):
+        check("回收目录不可用时保留原文件", not D.delete_path(str(path)).ok
+              and path.read_text(encoding="utf-8") == "原始数据")
+
 # ===========================================================================
 print("\n---- 4. 找不到要说清楚 ----")
 check("恢复不存在的东西会明确报错", not D.restore_recycle("压根没有这个").ok)

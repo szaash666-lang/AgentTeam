@@ -34,7 +34,7 @@ import os
 import time
 import uuid
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 from urllib.parse import parse_qs
 
@@ -48,7 +48,9 @@ except ImportError as _exc:  # pragma: no cover - 取决于运行环境
     _WEB_DEPS_ERR = str(_exc)
 
 from ..config import BUNDLE_ROOT, INBOX_DIR, OUTBOX_DIR, ROOT, WORKSPACE_DIR
+from ..identity import is_unified
 from ..logging_setup import get_logger
+from ..space_files import publish_document, space_file
 from ..schemas import Attachment, InboundMessage, OutboundMessage
 from ..webapp import MiniApp, Response, ServerAuth, WS, WSDisconnect
 from .base import AdapterUnavailable, MessageAdapter
@@ -90,19 +92,10 @@ def _sender_uid(value: Any = "") -> str:
     return str(value or "").strip()[:64] or "local-user"
 
 
-def _append_import_chunk(path: str, data: bytes) -> None:
-    with open(path, "ab") as stream:
+def _write_import_chunk(path: Path, offset: int, data: bytes) -> None:
+    with path.open("r+b" if offset else "wb") as stream:
+        stream.seek(offset)
         stream.write(data)
-
-
-def _finish_import(temp: str, target: Path) -> None:
-    os.replace(temp, target)
-
-
-def _create_import_temp(token: str) -> Path:
-    directory = INBOX_DIR / ".imports"
-    directory.mkdir(parents=True, exist_ok=True)
-    return directory / f"{token}.part"
 
 
 #: 本机回环地址。**不要放空串** —— 上面 `if not peer` 已经拦掉了，
@@ -367,13 +360,13 @@ def _ds_bot_root() -> Path:
     override = os.environ.get("WDA_SHELL_DIR", "").strip()
     if override:
         return Path(override)
-    return Path(__file__).resolve().parents[3] / "DS-Bot"
+    return Path(__file__).resolve().parents[3] / "界面"
 
 
 def _shell_file(kind: str) -> Path | None:
     root = _ds_bot_root()
     path = (root / "app" / "ui" / "kernel-shell.html" if kind == "html"
-            else root / "ds-bot" / "src" / "client" / "agentteam-bridge.js")
+            else root / "app" / "ui" / "agentteam-bridge.js")
     return path if path.is_file() else None
 
 
@@ -443,13 +436,18 @@ class LocalWSAdapter(MessageAdapter):
 
         # ---------------------------------------------------- 页面
 
+        @app.get("/index.html")
         @app.get("/")
         async def index(query: dict) -> Response:
             if os.environ.get("WDA_SHELL") == "ds-bot":
                 dist = os.environ.get("WDA_SHELL_DIST", "").strip()
                 page = Path(dist) / "index.html" if dist else None
                 if page is not None and page.is_file():
-                    return Response.file(page, content_type="text/html; charset=utf-8")
+                    template = await asyncio.to_thread(page.read_text, encoding="utf-8")
+                    head = '<head><meta name="agentteam-kernel" content="native">'
+                    if ServerAuth.server_mode():
+                        head += '<script src="/server-auth.js" defer data-session-watch></script>'
+                    return Response.html(template.replace("<head>", head, 1))
                 fallback = _shell_file("html")
                 if fallback is not None:
                     return Response.file(fallback, content_type="text/html; charset=utf-8")
@@ -466,6 +464,13 @@ class LocalWSAdapter(MessageAdapter):
             if not html.exists():
                 return Response.error(404, "原来的控制台页面不在")
             return Response.file(html, content_type="text/html; charset=utf-8")
+
+        @app.get("/api/ui-plugins/manifest")
+        async def shell_plugins(query: dict) -> Response:
+            return Response.json({"plugins": [{
+                "id": "agentteam.workbench", "name": "AgentTeam 工作台",
+                "url": "/shell/agentteam-panels.js", "inject": ["react", "slots"],
+            }]})
 
         @app.get("/shell/agentteam-bridge.js")
         async def shell_bridge(query: dict) -> Response:
@@ -511,6 +516,24 @@ class LocalWSAdapter(MessageAdapter):
         #
         # 只读。**所有改动都走聊天消息**（前端把「新建空间 xxx」当成一句话发过来），
         # 这样控制台和微信走的是同一条代码路径，行为不会漂移。
+        from ..ds_bot_api import UploadedFiles
+
+        uploads = UploadedFiles()
+
+        def resolve_uploads(uid, payload):
+            return uploads.resolve(uid, payload, adapter._collect_uploads)
+
+        @app.post("/api/bot")
+        async def ds_bot(query: dict, body: dict) -> Response:
+            from ..ds_bot_api import handle_bot_rpc
+            from ..identity import is_unified
+
+            uid = _first(query, "uid", "")
+            if not uid and not is_unified():
+                return Response.json({"ok": False, "error": {
+                    "code": "bot/refused", "message": "缺少浏览器身份，请刷新页面。"}})
+            return await handle_bot_rpc(_sender_uid(uid), body, adapter._agent_ref, post_group_message, resolve_uploads)
+
         @app.get("/api/sessions")
         async def get_sessions(query: dict) -> Response:
             """会话列表。
@@ -619,6 +642,7 @@ class LocalWSAdapter(MessageAdapter):
 
         @app.get("/api/sessions/detail")
         async def get_session_detail(query: dict) -> Response:
+            from ..ask import get_inbox
             from ..identity import effective_uid as _eff
             from ..session import get_sessions as _sess
             from ..spaces import get_spaces
@@ -628,14 +652,19 @@ class LocalWSAdapter(MessageAdapter):
             st = manager.find(_first(query, "session_id", ""), owner_uid=uid)
             if st is None:
                 return Response.error(404, "会话不存在")
+            if _first(query, "history_only") == "1":
+                return Response.json({"ok": True, "history": st.display_history()})
             space = get_spaces().get(st.space_id) or get_spaces().active(uid)
             if not st.directory_snapshot and space is not None:
-                st.directory_snapshot = get_spaces().snapshot(space.slug)
-                manager.save(st.key)
+                snapshot = get_spaces().snapshot(space.slug)
+                if snapshot:
+                    st.directory_snapshot = snapshot
+                    manager.save(st.key)
             return Response.json({
                 "ok": True,
                 "session": st.to_record(),
-                "history": list(st.history),
+                "history": st.display_history(),
+                "pending_asks": [a.to_dict() for a in get_inbox().peek_all(st.key, st.employee_id)],
                 "space": {
                     "slug": space.slug,
                     "title": space.title,
@@ -831,12 +860,12 @@ class LocalWSAdapter(MessageAdapter):
             spaces = get_spaces()
             space = spaces.resolve(uid, str((body or {}).get("space_id") or ""))
             target = _Path(spaces.dir(space.slug)) / name
-            if target.exists():
-                return Response.error(409, f"「{name}」已经存在，不覆盖。")
             try:
                 target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_text(str((body or {}).get("content") or ""),
-                                  encoding="utf-8")
+                with target.open("x", encoding="utf-8") as stream:
+                    stream.write(str((body or {}).get("content") or ""))
+            except FileExistsError:
+                return Response.error(409, f"「{name}」已经存在，不覆盖。")
             except OSError as exc:
                 return Response.error(500, f"建不了：{exc}")
             return Response.json({"ok": True, "path": str(target),
@@ -965,7 +994,7 @@ class LocalWSAdapter(MessageAdapter):
             return Response.json({
                 "ok": True,
                 "session": found.to_record(),
-                "history": list(found.history),
+                "history": found.display_history(),
             })
 
         @app.get("/api/library/index")
@@ -993,7 +1022,8 @@ class LocalWSAdapter(MessageAdapter):
             spaces = get_spaces()
             space = spaces.resolve(uid, str(body.get("space_id") or ""))
             status = await asyncio.to_thread(get_index(space.slug, spaces.dir(space.slug)).refresh)
-            return Response.json({"ok": True, "space_id": space.slug, "index": status})
+            files = await asyncio.to_thread(spaces.files, space.slug, limit=60)
+            return Response.json({"ok": True, "space_id": space.slug, "index": status, "files": files})
 
         @app.get("/api/context")
         async def get_context_bus(query: dict) -> Response:
@@ -1051,6 +1081,20 @@ class LocalWSAdapter(MessageAdapter):
             except ValueError as exc:
                 return Response.error(400, str(exc))
             return Response.json({"ok": True, "entry": entry.to_dict()})
+
+        @app.get("/api/library/file")
+        async def get_library_file(query: dict) -> Response:
+            from ..spaces import get_spaces
+
+            spaces = get_spaces()
+            space_id = _first(query, "space_id")
+            if space_id not in spaces.spaces:
+                return Response.error(404, "空间不存在")
+            rel = _first(query, "rel")
+            path = space_file(spaces.dir(space_id), rel)
+            if path is None:
+                return Response.error(404, "空间文件不存在")
+            return Response.file(path, content_type="application/octet-stream", download_name=Path(rel).name)
 
         @app.get("/api/library/search")
         async def get_library_search(query: dict) -> Response:
@@ -1267,7 +1311,7 @@ class LocalWSAdapter(MessageAdapter):
                     mtools = await mgr.all_tools()
                     data["mcp"] = {
                         "servers": [
-                            {"name": c.name, "command": c.command, "url": c.url}
+                            {"name": c.name, "command": c.command, "url": c.url, "enabled": c.enabled}
                             for c in mgr.configured()
                         ],
                         "tool_count": len(mtools),
@@ -1279,6 +1323,20 @@ class LocalWSAdapter(MessageAdapter):
                     }
                 except Exception:  # noqa: BLE001
                     data["mcp"] = {"servers": [], "tool_count": 0, "tools": []}
+
+                # >> 插件清单（三套机制聚合而来）<<
+                try:
+                    from ..pluginstore import get_plugins
+
+                    ps = get_plugins()
+                    data["plugins"] = {
+                        "stats": ps.stats(),
+                        "items": [p.to_dict() for p in ps.list()],
+                    }
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("插件清单没生成：%s", exc, exc_info=True)
+                    data["plugins"] = {"stats": {}, "items": [],
+                                       "error": str(exc)[:120]}
 
                 if adapter._agent_ref is not None:
                     from ..ai import get_ai
@@ -1325,20 +1383,6 @@ class LocalWSAdapter(MessageAdapter):
                     data["stats"] = adapter._agent_ref.status()
                     # 「正在操控你的电脑」指示器的状态
                     data["control"] = dict(adapter._agent_ref.control)
-
-                    # >> 插件清单（三套机制聚合而来）<<
-                    try:
-                        from ..pluginstore import get_plugins
-
-                        ps = get_plugins()
-                        data["plugins"] = {
-                            "stats": ps.stats(),
-                            "items": [p.to_dict() for p in ps.list()],
-                        }
-                    except Exception as exc:  # noqa: BLE001
-                        log.warning("插件清单没生成：%s", exc, exc_info=True)
-                        data["plugins"] = {"stats": {}, "items": [],
-                                           "error": str(exc)[:120]}
 
                     # >> 首次引导有没有确认过 <<
                     # 判断放在这里而不是前端本地存 —— 本地那份可能被清掉，
@@ -2016,15 +2060,20 @@ class LocalWSAdapter(MessageAdapter):
 
             name = str((body or {}).get("name") or "").strip()
             data = str((body or {}).get("data_b64") or "")
-            if not name or not data:
+            stage = body.get("stage")
+            if stage is not None and stage not in ("image", "document"):
+                return Response.error(400, "附件类型无效")
+            if not name or not data and not (stage == "document" and body.get("data_b64") == ""):
                 return Response.error(400, "缺少文件名或内容")
             safe = _os.path.basename(name.replace("\\", "/")) or ""
             if not safe or safe in (".", ".."):
                 return Response.error(400, "文件名不合法")
             try:
-                raw = base64.b64decode(data.split(",", 1)[-1])
+                raw = base64.b64decode(data.split(",", 1)[-1], validate=True)
             except Exception:  # noqa: BLE001
                 return Response.error(400, "内容不是有效的 base64")
+            if stage and len(raw) > 16 * 1024 * 1024:
+                return Response.error(400, "单个聊天附件不能超过 16 MiB")
             if len(raw) > 30 * 1024 * 1024:
                 return Response.error(400, "文件超过 30MB 上限，请放进 数据/收件箱 目录")
             try:
@@ -2033,12 +2082,21 @@ class LocalWSAdapter(MessageAdapter):
                 dest = inbox / safe
                 stem, suffix = dest.stem, dest.suffix
                 n = 1
-                while dest.exists():
-                    dest = inbox / f"{stem}-{n}{suffix}"
-                    n += 1
-                dest.write_bytes(raw)
+                while True:
+                    try:
+                        stream = dest.open("xb")
+                    except FileExistsError:
+                        dest = inbox / f"{stem}-{n}{suffix}"
+                        n += 1
+                        continue
+                    with stream:
+                        stream.write(raw)
+                    break
             except OSError as exc:
                 return Response.error(500, "写入失败：" + str(exc)[:120])
+            if stage:
+                uid = _sender_uid(_first(query, "uid"))
+                return Response.json({"ok": True, "name": dest.name, "id": uploads.register(uid, dest.name, stage)})
             return Response.json({
                 "ok": True, "name": dest.name,
                 "note": "已存入收件箱，在对话里直接说文件名即可处理。",
@@ -2199,24 +2257,22 @@ class LocalWSAdapter(MessageAdapter):
 
         @app.post("/api/plugins/toggle")
         async def post_plugin_toggle(query: dict, body: dict) -> Response:
-            """开 / 关一个插件。
-
-            >> 这个接口只改「显示与装载清单」这一份状态<<
-            真正执行时到底走不走它，由原来那三套各自判断
-            （技能看 ``SkillStore``、MCP 看自己的 ``enabled``、模式是静态的）。
-            **这里不代为启停** —— 造第二份真相就是下一次不一致的起点
-            （项目里 MCP 的 ``configured()`` / ``active()`` 混淆就是这么来的）。
-            """
-            pid = str(body.get("id") or "").strip()
-            on = bool(body.get("on", False))
-            if not pid:
-                return Response.error(400, "没给插件 id")
+            """技能状态和 MCP 连接器配置分别由各自的运行时读取。"""
             from ..pluginstore import get_plugins
 
-            ok, why = get_plugins().set_enabled(pid, on)
-            if not ok:
-                return Response.error(400, why)
-            return Response.json({"ok": True, "stats": get_plugins().stats()})
+            pid = str(body.get("id") or "").strip()
+            on = body.get("on")
+            if not isinstance(on, bool):
+                return Response.error(400, "插件开关必须为布尔值")
+            if pid.startswith("mcp."):
+                result = await post_mcp_toggle(query, {"name": pid[4:], "enabled": on})
+                if result.status != 200:
+                    return result
+            else:
+                ok, why = get_plugins().set_enabled(pid, on)
+                if not ok:
+                    return Response.error(400, why)
+            return Response.json({"ok": True, "on": on, "stats": get_plugins().stats()})
 
         @app.post("/api/onboard/done")
         async def post_onboard_done(query: dict, body: dict) -> Response:
@@ -2542,25 +2598,16 @@ class LocalWSAdapter(MessageAdapter):
             return Response.json({"ok": True, "removed": removed})
 
         # ---------------------------------------------------- 资料库分块导入
-        def _import_dest(space_dir: Path, name: str) -> Path:
-            dest = space_dir / name
-            stem, suffix = dest.stem, dest.suffix
-            index = 1
-            while dest.exists():
-                dest = space_dir / f"{stem}-{index}{suffix}"
-                index += 1
-            return dest
-
         @app.post("/api/library/import/start")
         async def library_import_start(query: dict, body: dict) -> Response:
             denied = _require_local(query)
             if denied is not None:
                 return denied
-            import os as _os
 
             body = body or {}
-            name = _os.path.basename(str(body.get("name") or "").replace("\\", "/")).strip()
-            if not name or name in {".", ".."} or "\x00" in name:
+            name = os.path.basename(str(body.get("name") or "").replace("\\", "/")).strip()
+            if (not name or name.startswith(".") or name.endswith(".") or PureWindowsPath(name).is_reserved()
+                    or any(ord(char) < 32 or char in '<>:"|?*' for char in name)):
                 return Response.error(400, "文件名不合法")
             try:
                 size = int(body.get("size"))
@@ -2576,18 +2623,15 @@ class LocalWSAdapter(MessageAdapter):
             space = spaces.resolve(uid, str(body.get("space_id") or ""))
             now = time.time()
             for token, item in list(adapter._imports.items()):
-                if now - float(item.get("created_at", now)) > 3600:
-                    temp = Path(item["temp"])
-                    await asyncio.to_thread(temp.unlink, missing_ok=True)
-                    adapter._imports.pop(token, None)
+                if now - item["updated_at"] > 3600 and not item["lock"].locked():
+                    adapter._imports.pop(token)
+                    Path(item["temp"]).unlink(missing_ok=True)
             if len(adapter._imports) >= 20:
                 return Response.error(429, "同时导入的文件太多，请稍后再试")
             token = uuid.uuid4().hex
-            temp = await asyncio.to_thread(_create_import_temp, token)
-            target = await asyncio.to_thread(_import_dest, spaces.dir(space.slug), name)
             adapter._imports[token] = {
-                "temp": str(temp), "target": str(target), "space_dir": str(spaces.dir(space.slug)),
-                "name": name, "size": size, "written": 0, "created_at": now,
+                "temp": spaces.dir(space.slug) / f".{token}.part", "lock": asyncio.Lock(),
+                "name": name, "size": size, "written": 0, "updated_at": now,
             }
             return Response.json({"ok": True, "token": token, "chunk_size": 128 * 1024})
 
@@ -2610,17 +2654,20 @@ class LocalWSAdapter(MessageAdapter):
                 raw = base64.b64decode(data, validate=True)
             except Exception:
                 return Response.error(400, "分块不是有效的 base64")
-            if len(raw) > 128 * 1024 or item["written"] + len(raw) > item["size"]:
-                return Response.error(400, "分块大小超出文件总大小")
-            try:
-                if item["written"] == 0:
-                    await asyncio.to_thread(Path(item["temp"]).write_bytes, raw)
-                else:
-                    await asyncio.to_thread(_append_import_chunk, item["temp"], raw)
-            except OSError as exc:
-                return Response.error(500, "分块写入失败：" + str(exc)[:120])
-            item["written"] += len(raw)
-            return Response.json({"ok": True, "written": item["written"], "size": item["size"]})
+            async with item["lock"]:
+                if adapter._imports.get(token) is not item:
+                    return Response.error(404, "导入会话不存在或已过期")
+                if "offset" in body and body["offset"] != item["written"]:
+                    return Response.error(409, "分块位置与已接收内容不一致")
+                if len(raw) > 128 * 1024 or item["written"] + len(raw) > item["size"]:
+                    return Response.error(400, "分块大小超出文件总大小")
+                try:
+                    await asyncio.to_thread(_write_import_chunk, item["temp"], item["written"], raw)
+                except OSError as exc:
+                    return Response.error(500, "分块写入失败：" + str(exc)[:120])
+                item["written"] += len(raw)
+                item["updated_at"] = time.time()
+                return Response.json({"ok": True, "written": item["written"], "size": item["size"]})
 
         @app.post("/api/library/import/finish")
         async def library_import_finish(query: dict, body: dict) -> Response:
@@ -2631,15 +2678,17 @@ class LocalWSAdapter(MessageAdapter):
             item = adapter._imports.get(token)
             if item is None:
                 return Response.error(404, "导入会话不存在或已过期")
-            if item["written"] != item["size"]:
-                return Response.error(400, "文件内容不完整")
-            target = await asyncio.to_thread(_import_dest, Path(item["space_dir"]), item["name"])
-            try:
-                await asyncio.to_thread(_finish_import, item["temp"], target)
-            except OSError as exc:
-                return Response.error(500, "导入落盘失败：" + str(exc)[:120])
-            adapter._imports.pop(token, None)
-            return Response.json({"ok": True, "name": target.name, "path": str(target), "size": item["size"]})
+            async with item["lock"]:
+                if adapter._imports.get(token) is not item:
+                    return Response.error(404, "导入会话不存在或已过期")
+                if item["written"] != item["size"]:
+                    return Response.error(400, "文件内容不完整")
+                try:
+                    target = await asyncio.to_thread(publish_document, item["temp"], item["name"])
+                except OSError as exc:
+                    return Response.error(500, "导入落盘失败：" + str(exc)[:120])
+                adapter._imports.pop(token)
+                return Response.json({"ok": True, "name": target.name, "path": str(target), "size": item["size"]})
 
         @app.post("/api/library/import/abort")
         async def library_import_abort(query: dict, body: dict) -> Response:
@@ -2647,9 +2696,11 @@ class LocalWSAdapter(MessageAdapter):
             if denied is not None:
                 return denied
             token = str((body or {}).get("token") or "")
-            item = adapter._imports.pop(token, None)
+            item = adapter._imports.get(token)
             if item is not None:
-                await asyncio.to_thread(Path(item["temp"]).unlink, missing_ok=True)
+                async with item["lock"]:
+                    adapter._imports.pop(token, None)
+                    await asyncio.to_thread(item["temp"].unlink, missing_ok=True)
             return Response.json({"ok": True})
 
         @app.post("/api/library/memory/preview")
@@ -2676,7 +2727,7 @@ class LocalWSAdapter(MessageAdapter):
             space = get_spaces().resolve(uid, str(body.get("space_id") or ""))
             return Response.json({
                 "ok": True, "counts": counts, "total": sum(counts.values()),
-                "preview": content[:4000], "content_hash": digest,
+                "preview": content, "content_hash": digest,
                 "space": space.title, "space_id": space.slug,
             })
 
@@ -3198,8 +3249,9 @@ class LocalWSAdapter(MessageAdapter):
             **看起来成功，实际答错了问题**。
             """
             from ..ask import answer as ask_answer, get_inbox
+            from ..identity import effective_uid
 
-            uid = _first(query, "uid", "").strip()
+            uid = _sender_uid(body.get("uid") or _first(query, "uid") or "me")
             picked = str(body.get("picked") or "").strip()
             extra = str(body.get("extra") or "").strip()
             ask_id = str(body.get("ask_id") or "").strip()
@@ -3208,11 +3260,16 @@ class LocalWSAdapter(MessageAdapter):
             ).strip()
             # 优先使用当前正式会话；没有则兼容旧的 local:<uid> 会话。
             requested_session = str(body.get("session_id") or _first(query, "session_id", "")).strip()
-            session_key = requested_session or f"local:{uid or 'me'}"
             agent = adapter._agent_ref
             if agent is None:
                 return Response.error(503, "Agent 还没起来")
-            session = agent.sessions.get(session_key)
+            if requested_session:
+                session = agent.sessions.find(requested_session, owner_uid=effective_uid(uid))
+                if session is None:
+                    return Response.error(404, "会话不存在")
+            else:
+                session = agent.sessions.get(f"local:{uid}")
+            session_key = session.key
             employee_id = str(getattr(session, "employee_id", "") or "").strip()
             if supplied_employee and supplied_employee != employee_id:
                 return Response.error(403, "员工身份与当前会话不一致，拒绝回答这条询问")
@@ -3231,12 +3288,15 @@ class LocalWSAdapter(MessageAdapter):
             inbox.remove(session_key, a.id, employee_id)
             # 还有别的没答完的，**明确告诉前端**，否则它们会静默消失。
             rest = len(inbox.peek_all(session_key, employee_id))
-            await agent.push_user(
-                text,
-                uid=uid,
-                employee_id=employee_id,
-            )
-            return Response.json({"ok": True, "sent": text, "remaining": rest})
+            try:
+                turn_id = await agent.push_user(
+                    text, uid=uid, session_id=session_key, employee_id=employee_id,
+                    turn_id=str(body.get("turn_id") or "").strip()[:64],
+                )
+            except (Exception, asyncio.CancelledError):
+                inbox.put(a)
+                raise
+            return Response.json({"ok": True, "sent": text, "remaining": rest, "turn_id": turn_id})
 
         # ---------------------------------------------------- 数据包
 
@@ -3548,7 +3608,7 @@ class LocalWSAdapter(MessageAdapter):
             """
             from ..mcp import PRESETS, environment_report, get_manager, preset_availability
 
-            installed = {c.name for c in get_manager().configured()}
+            installed = {c.name: c for c in get_manager().configured()}
             # >> 体检放最前面，而且丢线程池 <<
             # 每条预置「装不装得上」是本地检查（which + glob 用户目录 + find_spec），
             # 不该在事件循环上跑 —— 否则市场页一打开就把 /api/state 按住几十毫秒，
@@ -3557,11 +3617,19 @@ class LocalWSAdapter(MessageAdapter):
             rows = []
             for p in PRESETS:
                 avail = preset_availability(p, env)
+                current = installed.get(p["name"])
+                # Older releases registered these Python packages as npm servers.
+                legacy_package = {"SQLite": "@modelcontextprotocol/server-sqlite",
+                                  "抓取网页": "mcp-server-fetch"}.get(p["name"])
+                needs_repair = bool(current and legacy_package and
+                                    current.args == ["-y", legacy_package] and
+                                    Path(current.command).name.lower() in {"npx", "npx.cmd", "npx.exe"})
                 rows.append({
                     "name": p["name"], "label": p["label"], "why": p["why"],
                     "needs_key": p.get("needs_key") or "",
                     "key_url": p.get("key_url") or "",
-                    "installed": p["name"] in installed,
+                    "installed": current is not None,
+                    "needs_repair": needs_repair,
                     "runtime": avail["runtime"],
                     "installable": avail["installable"],
                     "blocker": avail["blocker"],
@@ -3620,7 +3688,9 @@ class LocalWSAdapter(MessageAdapter):
             if target is None:
                 return Response.error(404, f"没有名为「{name}」的 MCP server")
 
-            want = bool(body.get("enabled"))
+            want = body.get("enabled")
+            if not isinstance(want, bool):
+                return Response.error(400, "enabled 必须为布尔值")
             ok, note = save_config({"mcp": {"servers": {name: {"enabled": want}}}})
             if not ok:
                 return Response.error(400, note)
@@ -3686,7 +3756,7 @@ class LocalWSAdapter(MessageAdapter):
             from ..mcp import get_manager
 
             name = str(body.get("name") or "")
-            args = body.get("args") or {}
+            args = body.get("args", {})
             if not name:
                 return Response.error(400, "缺少工具名")
             if not isinstance(args, dict):
@@ -4061,7 +4131,7 @@ class LocalWSAdapter(MessageAdapter):
         # ---------------------------------------------------- 群聊
         #
         # 房间只存消息。带 @ 的话仍交给主管那条链路派活、审阅，
-        # 回复随后从会话历史吸回房间。
+        # 终态回复在发送时写回房间。
 
         @app.get("/api/groups")
         async def get_groups(query: dict) -> Response:
@@ -4071,22 +4141,17 @@ class LocalWSAdapter(MessageAdapter):
                 items = await asyncio.to_thread(list_rooms)
             except OSError as exc:
                 return Response.error(500, f"群聊列表读不了：{exc}")
+            if _first(query, "summary") == "1":
+                items = [{"id": room["id"], "updated_at": room.get("updated_at")} for room in items]
             return Response.json({"ok": True, "items": items})
 
         @app.get("/api/groups/detail")
         async def get_group_detail(query: dict) -> Response:
-            from ..groups import absorb_replies, get_room
-            from ..session import get_sessions
+            from ..groups import room_detail
 
-            room_id = _first(query, "id", "")
-            room = await asyncio.to_thread(get_room, room_id)
+            room = await asyncio.to_thread(room_detail, _first(query, "id", ""))
             if room is None:
                 return Response.error(404, "没有这个群聊")
-            key = str(room.get("session_key") or "")
-            if key:
-                state = get_sessions().find(key)
-                if state is not None:
-                    room = await asyncio.to_thread(absorb_replies, room_id, list(state.history))
             return Response.json({"ok": True, "room": room})
 
         @app.post("/api/groups/create")
@@ -4132,34 +4197,36 @@ class LocalWSAdapter(MessageAdapter):
         @app.post("/api/groups/message")
         async def post_group_message(query: dict, body: dict) -> Response:
             from ..device_skills import employee_snapshot
-            from ..groups import add_message, bind_session, mentioned
+            from ..groups import post_message
             from ..identity import effective_uid
-            from ..session import get_sessions
 
             payload = body or {}
             room_id = str(payload.get("id") or "")
             text = str(payload.get("text") or "").strip()
             who = str(payload.get("who") or "你").strip()[:80] or "你"
-            if not text:
+            if len(text) > 8000:
+                return Response.error(400, "群消息最多 8000 个字符")
+            uid = _sender_uid(payload.get("uid") or _first(query, "uid"))
+            try:
+                attachments = resolve_uploads(uid, payload)
+            except ValueError as exc:
+                return Response.error(400, str(exc))
+            if not text and not attachments:
                 return Response.error(400, "消息是空的")
-            room = await asyncio.to_thread(add_message, room_id, role="user", who=who, text=text)
+            turn = f"grp-{uuid.uuid4().hex[:12]}"
+            snap = await asyncio.to_thread(employee_snapshot) if "@" in text else {}
+            try:
+                room, picked, dispatched = await asyncio.to_thread(
+                    post_message, room_id, who, text, snap.get("items") or [], effective_uid(uid),
+                    adapter._agent_ref is not None, turn, attachments,
+                )
+            except ConnectionError as exc:
+                return Response.error(503, str(exc))
             if room is None:
                 return Response.error(404, "没有这个群聊")
-            snap = await asyncio.to_thread(employee_snapshot)
-            people = [item for item in (snap.get("items") or []) if item.get("enabled")]
-            picked = mentioned(text, people)
-            named_chief = any(token in text for token in ("@Chief", "@chief", "@主管"))
-            if not picked and not named_chief:
+            if not dispatched:
                 return Response.json({"ok": True, "room": room, "dispatched": False})
-            if adapter._agent_ref is None:
-                return Response.error(503, "Agent 还没起来")
-            uid = _sender_uid(payload.get("uid") or _first(query, "uid"))
-            owner = effective_uid(uid)
-            key = str(room.get("session_key") or "")
-            if not key or get_sessions().find(key) is None:
-                created = get_sessions().create(owner, title=str(room.get("name") or "群聊"))
-                key = created.key
-                room = await asyncio.to_thread(bind_session, room_id, key)
+            key = room["session_key"]
             names = "、".join(str(item.get("name") or item.get("id")) for item in picked)
             if picked:
                 prompt = (
@@ -4170,14 +4237,13 @@ class LocalWSAdapter(MessageAdapter):
                 )
             else:
                 prompt = f"群聊「{room.get('name')}」里用户对主管说：{text}"
-            turn = f"grp-{uuid.uuid4().hex[:10]}"
+            if attachments:
+                prompt += "\n附件：" + "、".join(a.name for a in attachments)
             await bus.publish_inbound(InboundMessage(
                 channel=adapter.name, sender=uid, sender_name="DS Bot",
-                text=prompt, session_id=key, id=turn,
+                text=prompt, session_id=key, id=turn, attachments=attachments,
                 raw={"via": "group", "room_id": room_id},
             ))
-            # 不在房间里写「已交给主管」。主管回复进这条会话后，
-            # 详情接口会把助手消息吸回房间；离线回复也走同一条路。
             return Response.json({"ok": True, "room": room, "dispatched": True, "turn_id": turn, "session_key": key})
 
         # ---------------------------------------------------- WebSocket
@@ -4212,6 +4278,10 @@ class LocalWSAdapter(MessageAdapter):
                                 group.discard(ws)
                                 if not group:
                                     adapter._clients.pop(uid, None)
+                            for key, peers in list(adapter._session_clients.items()):
+                                peers.discard(ws)
+                                if not peers:
+                                    adapter._session_clients.pop(key, None)
                             uid = new_uid
                             adapter._clients.setdefault(uid, set()).add(ws)
                             log.info("控制台连接切换 uid=%s", uid)
@@ -4382,7 +4452,7 @@ class LocalWSAdapter(MessageAdapter):
             # 兼容两类老调用方：直接传 uid 的、以及 key 恰好等于 uid 的。
             tail = str(session_key).split(":")[-1] if session_key else ""
             group = set(self._clients.get(tail, ())) | set(self._clients.get(session_key, ()))
-        if not group and not sender:
+        if not group and not sender and is_unified():
             group = {ws for peers in self._clients.values() for ws in peers}
             group |= {ws for peers in self._session_clients.values() for ws in peers}
             if group:
@@ -4438,10 +4508,17 @@ class LocalWSAdapter(MessageAdapter):
             if files:
                 payload["files"] = files
 
+        from ..groups import active_group_turn, record_reply
+
+        group_turn = active_group_turn.get()
+        if group_turn and group_turn[1] == msg.reply_to and msg.kind in {"reply", "error"}:
+            await asyncio.to_thread(record_reply, *group_turn, msg.text, payload.get("files", []))
+
         dead: list[tuple[str, WS]] = []
+        # 只有个人统一身份模式允许未关联轮次的通知广播到所有设备。
+        private = (bool(msg.reply_to) or payload["type"] == "operation"
+                   or "coding_confirmation" in payload["meta"] or not is_unified())
         for uid, group in list(self._clients.items()):
-            # 过程和批准编号只能送当前本地会话，不能串到别的控制台。
-            private = (bool(msg.reply_to) or payload["type"] == "operation" or "coding_confirmation" in payload["meta"])
             if private and uid != msg.to:
                 continue
             for ws in list(group):
@@ -4487,11 +4564,13 @@ class LocalWSAdapter(MessageAdapter):
         for it in items:
             if not isinstance(it, str):
                 continue
-            p = Path(it)
-            if not p.is_absolute():
-                p = INBOX_DIR / p
-            if p.exists() and p.is_file():
-                out.append(Attachment(path=str(p), size=p.stat().st_size, kind="document"))
+            try:
+                p = (INBOX_DIR / it).resolve(strict=True)
+                p.relative_to(INBOX_DIR.resolve())
+                if p.is_file():
+                    out.append(Attachment(path=str(p), size=p.stat().st_size, kind="document"))
+            except (OSError, RuntimeError, ValueError):
+                continue
         return out
 
 

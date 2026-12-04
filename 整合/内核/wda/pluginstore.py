@@ -23,7 +23,7 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
+from threading import RLock
 from typing import Any
 
 from .config import DATA_DIR
@@ -46,7 +46,8 @@ class PluginStore:
 
     def __init__(self) -> None:
         self._items: dict[str, Plugin] = {}
-        self._state: dict[str, bool] = {}
+        self._state = self._read_state()
+        self._lock = RLock()
         self._loaded = False
 
     # ------------------------------------------------------------ 状态
@@ -56,19 +57,19 @@ class PluginStore:
             try:
                 data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
                 if isinstance(data, dict):
-                    return {str(k): bool(v) for k, v in data.items()}
+                    return {k: v for k, v in data.items() if isinstance(v, bool)}
             except (OSError, json.JSONDecodeError) as exc:
                 # 读不出来就用默认值，**不能因此整个插件面板打不开**
                 log.warning("插件状态读取失败，用默认值：%s", exc)
         return {}
 
-    def _write_state(self) -> tuple[bool, str]:
+    def _write_state(self, state: dict[str, bool]) -> tuple[bool, str]:
         """写状态。**失败必须返回 False** ——
         界面上「我关了它」但实际还在跑，比报错更糟。"""
         try:
             STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
             tmp = STATE_FILE.with_suffix(".tmp")
-            tmp.write_text(json.dumps(self._state, ensure_ascii=False, indent=2),
+            tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2),
                            encoding="utf-8")
             tmp.replace(STATE_FILE)
         except OSError as exc:
@@ -125,7 +126,7 @@ class PluginStore:
         try:
             from .skills import get_skills
 
-            store = get_skills(reload=True)
+            store = get_skills()
         except Exception as exc:  # noqa: BLE001
             log.warning("技能插件扫描失败：%s", exc, exc_info=True)
             return
@@ -165,7 +166,7 @@ class PluginStore:
                 # 拿它当「不可卸载」用的话，用户一个技能都关不掉。
                 # 技能是可选能力，关掉不影响主流程 —— 所以可以关。
                 user_disableable=True,
-                default_on=bool(s.builtin or s.always),
+                default_on=s.default_on,
                 path=s.path,
                 ref=s.id,
                 issues=list(s.issues),
@@ -203,18 +204,23 @@ class PluginStore:
                 user_disableable=True,
                 ref=cfg.name,
             )
-            self._apply_state(p)
+            p.on = p.default_on
             self._items[p.id] = p
 
     # ------------------------------------------------------------ 读
 
+    def skill_enabled(self, skill) -> bool:
+        return self._state.get(f"skill.{skill.id}", skill.default_on)
+
     def list(self) -> list[Plugin]:
-        self._ensure()
-        return list(self._items.values())
+        with self._lock:
+            self._ensure()
+            return list(self._items.values())
 
     def get(self, pid: str) -> Plugin | None:
-        self._ensure()
-        return self._items.get(pid)
+        with self._lock:
+            self._ensure()
+            return self._items.get(pid)
 
     def enabled(self) -> list[Plugin]:
         """现在开着的。**只读不判断「能不能跑」** ——
@@ -244,37 +250,21 @@ class PluginStore:
     # ------------------------------------------------------------ 写
 
     def set_enabled(self, pid: str, on: bool) -> tuple[bool, str]:
-        """开/关一个插件。
-
-        **内置能力不给关。** 不是不信任用户，是它承载的是主流程 ——
-        关掉「办公」之后用户发一句「处理这个表」会走到哪里？
-        没有明确的降级路径之前，宁可不给这个开关。
-        （项目里有过的教训：MCP 那个「关闭」按钮长得不像删除，
-        点完就再也开不回来。见 ``wda/mcp.py`` 的 ``configured``/``active``。）
-
-        **内置技能可以关。** 「内置」只说明随项目发货 ——
-        项目里 19 个技能都标着 builtin:true，拿它当「不可关」的话
-        用户一个都关不掉。之前真发生过这个。
-
-        第三方插件可以关。关了之后到底谁来执行 ——
-        **这里不代劳**，调用方要自己去问那三套里对应的那一套。
-        """
-        self._ensure()
-        p = self._items.get(pid)
-        if p is None:
-            return False, f"没有这个插件：{pid}"
-        if not p.user_disableable and not on:
-            return False, (f"「{p.name}」是内置能力，关掉之后主流程就没有落点了。"
-                           f"要换模型请去设置，插件这边不用关它。")
-        old = p.on
-        p.on = bool(on)
-        self._state[pid] = p.on
-        ok, err = self._write_state()
-        if not ok:
-            # 写不进去就把内存里的改回去 —— 不能出现「界面关了但没存住」
-            p.on = old
-            return False, f"{err}\n\n刚才的改动没存上，已经恢复原状。"
-        return True, ""
+        """持久化技能开关。MCP 的开关由连接器配置管理。"""
+        with self._lock:
+            p = self.get(pid)
+            if p is None:
+                return False, f"没有这个插件：{pid}"
+            if p.kind is PluginKind.MCP:
+                return False, "请通过 MCP 连接器设置开关"
+            if not p.user_disableable:
+                return (True, "") if on else (False, f"「{p.name}」是内置能力，不能关闭。")
+            state = {**self._state, pid: on}
+            ok, err = self._write_state(state)
+            if ok:
+                self._state = state
+                p.on = on
+            return ok, err
 
     def _ensure(self) -> None:
         if not self._loaded:
@@ -282,12 +272,19 @@ class PluginStore:
             self._loaded = True
 
     def force_reload(self) -> None:
-        self._loaded = False
-        self.reload()
-        self._loaded = True
+        with self._lock:
+            self._loaded = False
+            self._ensure()
 
 
 _STORE: PluginStore | None = None
+
+
+def invalidate_plugins() -> None:
+    """技能或连接器清单有变；下一次读取时再重新聚合。"""
+    if _STORE is not None:
+        with _STORE._lock:
+            _STORE._loaded = False
 
 
 def get_plugins(reload: bool = False) -> PluginStore:

@@ -6087,6 +6087,13 @@ body{ background:#f5f7fa; color:#263445; }
   .frame, .sb-root, .sb-root *, .composerStack *, .forum-shell * { transition:none !important; animation:none !important; }
 }
 </style>
+<style>
+  .frame[data-embedded] > .sidebarCol,
+  .frame[data-embedded] > .rightbarCol,
+  .frame[data-embedded] > .handle,
+  .frame[data-embedded] .conv-header { display: none; }
+  .frame[data-embedded] > .centerCol { grid-column: 1 / -1; }
+</style>
 </head>
 <body>
 <svg width="0" height="0" aria-hidden="true" style="position:absolute"><symbol id="at-desk-mark" viewBox="0 0 24 24"><path d="M4 17.5 12 5l8 12.5M7.5 12h9M10 19h4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol></svg>
@@ -6330,6 +6337,7 @@ async function startAgentTeamApp() {
   } catch (e) { /* 老浏览器没有 MutationObserver 就只清一次 */ }
 })();
 
+(() => {
 function renderAskCard(a) {
   const box = el('div', 'ask-card');
   box.dataset.askId = a.id || '';
@@ -6342,7 +6350,7 @@ function renderAskCard(a) {
 
   // 为什么问 —— 让人知道这个不确定会影响到什么
   if (a.reason) {
-    box.appendChild(el('div', 'ask-reason', a.reason));
+    box.appendChild(el('div', 'ask-reason', esc(a.reason)));
   }
 
   // 选项：单选（勾选语义），但外观是 WorkBuddy 的分段按钮
@@ -6377,7 +6385,7 @@ function renderAskCard(a) {
   // 下一步
   const bar = el('div', 'ask-bar');
   const hint = el('span', 'ask-hint',
-    a.suggest ? ('建议：' + a.suggest) : '至少选一个');
+    a.suggest ? ('建议：' + esc(a.suggest)) : '至少选一个');
   const next = el('button', 'btn p', '下一步');
   next.type = 'button';
   next.onclick = async () => {
@@ -6387,30 +6395,20 @@ function renderAskCard(a) {
       hint.classList.add('warn');
       return;
     }
+    if (activeTurn || !alive) {
+      hint.textContent = '请在服务已连接、上一轮结束后提交。';
+      return;
+    }
     next.disabled = true;
-    next.textContent = '发送中…';
     const picked = on.querySelector('.ask-ot').textContent;
+    const turn = { id: 'ask-' + Date.now() + '-' + (++turnSeq), session_id: ACTIVE_SESSION_ID };
+    activeTurn = turn;
+    next.textContent = '发送中…';
     try {
-      const r = await (await fetch('/api/ask/answer', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          // ask_id 必须带：一次可能有好几张卡片，
-          // 后端要靠它知道「你答的是哪一张」。
-          // 不带就退回队首 —— 那会把答案贴到别的卡片的问题上。
-          ask_id: a.id || '',
-          reply_to: a.operation_id || '', picked, extra: ta.value.trim(),
-          uid: UID,
-          session_id: ACTIVE_SESSION_ID || '',
-        }),
-      })).json();
-      if (!r.ok) {
-        hint.textContent = r.error || '提交没成功';
-        hint.classList.add('warn');
-        next.disabled = false;
-        next.textContent = '下一步';
-        return;
-      }
+      const r = await sessionPost('/api/ask/answer', {
+        ask_id: a.id, employee_id: a.employee_id, turn_id: turn.id, session_id: turn.session_id,
+        picked, extra: ta.value.trim(),
+      });
       hint.textContent = '已发送';
       hint.classList.remove('warn');
       box.classList.add('done');
@@ -6419,6 +6417,7 @@ function renderAskCard(a) {
         hint.textContent = `已发送，还有 ${r.remaining} 个问题没答`;
       }
     } catch (err) {
+      if (activeTurn === turn) { activeTurn = null; renderQueue(); flushQueue(); }
       hint.textContent = '发不出去：' + (err && err.message || err);
       hint.classList.add('warn');
       next.disabled = false;
@@ -6430,7 +6429,6 @@ function renderAskCard(a) {
   box.appendChild(bar);
   return box;
 }
-(() => {
   const $ = id => document.getElementById(id);
   const log = $('log'), input = $('input'), sendBtn = $('send'), side = $('side');
   const dTitle = $('d-title'), dBody = $('d-body');
@@ -6906,7 +6904,7 @@ function renderAskCard(a) {
     const title = el('b');
     title.textContent = wf.name || '未命名工作流';
     head.appendChild(title);
-    head.appendChild(el('span', 'wf-meta',
+    head.appendChild(textEl('span', 'wf-meta',
       `${steps.length} 步 · 验收 ${verify.length} 条` + (wf.used_at ? ` · 上次 ${wf.used_at}` : '')));
     const runs = wf.runs || [];
     if (runs.length) {
@@ -6920,18 +6918,18 @@ function renderAskCard(a) {
       const list = el('ol', 'wf-steps');
       for (const s of steps) {
         const li = el('li');
-        li.appendChild(el('div', 'wf-step-t', `${s.no}. ${s.title || ''}`));
+        li.appendChild(textEl('div', 'wf-step-t', `${s.no}. ${s.title || ''}`));
         const meta = [
           s.board ? `板块 ${s.board}` : '', s.employee || '',
           (s.depends_on || []).length ? `依赖 ${s.depends_on.join('、')} 先过` : '',
         ].filter(Boolean).join(' · ');
-        if (meta) li.appendChild(el('div', 'wf-step-m', meta));
-        if ((s.tools || []).length) li.appendChild(el('div', 'wf-step-m', '工具：' + s.tools.join('、')));
+        if (meta) li.appendChild(textEl('div', 'wf-step-m', meta));
+        if ((s.tools || []).length) li.appendChild(textEl('div', 'wf-step-m', '工具：' + s.tools.join('、')));
         if ((s.acceptance || []).length) {
-          li.appendChild(el('div', 'wf-step-m', '验收：' + s.acceptance.slice(0, 4).join('；')));
+          li.appendChild(textEl('div', 'wf-step-m', '验收：' + s.acceptance.slice(0, 4).join('；')));
         }
         if ((s.outputs || []).length) {
-          li.appendChild(el('div', 'wf-step-m', '上次产物：' + s.outputs.slice(0, 2).join('、')));
+          li.appendChild(textEl('div', 'wf-step-m', '上次产物：' + s.outputs.slice(0, 2).join('、')));
         }
         list.appendChild(li);
       }
@@ -7103,7 +7101,7 @@ function renderAskCard(a) {
         } catch (e) {
           const fb = el('div', 'note warn');
           fb.textContent = '询问卡片显示不出来：' + (e && e.message || e);
-          fb.appendChild(el('div', '', (one.question || '')
+          fb.appendChild(textEl('div', '', (one.question || '')
             + ((one.options || []).map(o => o && o.text).filter(Boolean).join('　/　'))));
           body.appendChild(fb);
         }
@@ -7937,6 +7935,11 @@ function renderAskCard(a) {
     if (html != null) d.innerHTML = html;
     return d;
   }
+  function textEl(tag, cls, text) {
+    const node = el(tag, cls);
+    node.textContent = text ?? '';
+    return node;
+  }
   function navRow(icon, label, right, onclick, isDot) {
     const r = el('div', 'navrow');
     r.innerHTML = (ICO[icon] || '') + `<span>${esc(label)}</span>`;
@@ -8458,7 +8461,7 @@ function renderAskCard(a) {
       if (!r.ok) throw new Error(r.detail || '工作流列表读取失败');
       items = r.items || [];
     } catch (e) {
-      holder.replaceChildren(el('div', 'wf-empty', '读不到工作流：' + (e && e.message || e)));
+      holder.replaceChildren(textEl('div', 'wf-empty', '读不到工作流：' + (e && e.message || e)));
       return;
     }
     holder.replaceChildren();
@@ -8522,7 +8525,7 @@ function renderAskCard(a) {
     ];
     for (const [kind, label] of groups) {
       const list = items.filter(p =>
-        kind === 'builtin' ? p.builtin : (!p.builtin && p.kind === kind));
+        kind === 'builtin' ? p.id.startsWith('builtin.') : (!p.id.startsWith('builtin.') && p.kind === kind));
       if (!list.length) continue;
       DB.appendChild(el('div', 'pgroup', esc(label) + '（' + list.length + '）'));
       for (const p of list) DB.appendChild(pluginRow(p));
@@ -8546,7 +8549,7 @@ function renderAskCard(a) {
 
     if (p.description) row.appendChild(el('div', 'pdesc', esc(p.description)));
     if (p.permissions && p.permissions.length)
-      row.appendChild(el('div', 'pperm', '会用到：' + p.permissions.join('、')));
+      row.appendChild(textEl('div', 'pperm', '会用到：' + p.permissions.join('、')));
 
     // 硬拦：装不了
     if (p.issues && p.issues.length) {
@@ -8574,15 +8577,15 @@ function renderAskCard(a) {
     btn.onclick = async () => {
       btn.disabled = true;
       try {
-        await api('/api/plugins/toggle', {
+        const result = await api('/api/plugins/toggle', {
           method: 'POST', body: { id: p.id, on: !p.on, uid: UID },
         });
-        p.on = !p.on;
+        p.on = result.on;
         btn.textContent = p.on ? '已开启' : '已关闭';
         btn.className = 'ptog' + (p.on ? ' on' : '');
-        const stats = (ST.plugins || {}).stats;
-        if (stats) {
-          stats.on = Math.max(0, Math.min(stats.total || 0, Number(stats.on || 0) + (p.on ? 1 : -1)));
+        const stats = result.stats;
+        if (stats && ST.plugins) {
+          ST.plugins.stats = stats;
           const meta = document.querySelector('#pv-body .phead .pmeta');
           if (meta) meta.textContent = stats.on + ' / ' + stats.total + ' 个开着';
         }
@@ -9054,7 +9057,7 @@ function renderAskCard(a) {
       const select = $('emp-cat-domain');
       if (select && select.options.length <= 1) {
         for (const domain of (data.domains || [])) {
-          const option = el('option', null, domain.name); option.value = domain.id; select.appendChild(option);
+          const option = textEl('option', null, domain.name); option.value = domain.id; select.appendChild(option);
         }
         select.value = window.__empCatDomain || '';
       }
@@ -9169,7 +9172,7 @@ function renderAskCard(a) {
       head.appendChild(title);
       head.appendChild(el('span', 'stf-state ' + (isImported ? 'on' : 'off'), isImported ? '已导入' : '可导入'));
       card.appendChild(head);
-      card.appendChild(el('p', 'stf-duty', item.duty || '暂无说明'));
+      card.appendChild(textEl('p', 'stf-duty', item.duty || '暂无说明'));
       const metrics = el('div', 'stf-metrics');
       const domain = el('div', 'stf-metric');
       domain.innerHTML = '<b>' + esc(employeeDomainLabel(item.domain)) + '</b><span>负责板块</span>';
@@ -9330,7 +9333,7 @@ function renderAskCard(a) {
       skillLine.innerHTML = '<span class="stf-label">绑定内容</span>';
       if (skills.length) {
         for (const skill of skills.slice(0, 6)) {
-          const tag = el('span', 'stf-tag' + (skill.installed ? '' : ' missing'), skill.title || skill.id || '未命名 Skill');
+          const tag = textEl('span', 'stf-tag' + (skill.installed ? '' : ' missing'), skill.title || skill.id || '未命名 Skill');
           skillLine.appendChild(tag);
         }
       } else {
@@ -9380,7 +9383,7 @@ function renderAskCard(a) {
       card.appendChild(actions);
 
       const foot = el('div', 'stf-foot');
-      foot.appendChild(el('span', 'stf-device', employeeDeviceSummary(item)));
+      foot.appendChild(textEl('span', 'stf-device', employeeDeviceSummary(item)));
       foot.appendChild(el('span', 'stf-action', '点卡片看职责'));
       card.appendChild(foot);
       grid.appendChild(card);
@@ -9717,10 +9720,11 @@ function renderAskCard(a) {
     if (v === 'mcp') {
       const choices = el('nav', 'connector-sections');
       choices.setAttribute('aria-label', '连接器类别');
-      const current = CONNECTOR_SECTIONS.some(item => item.key === window.__connectorSection)
-        ? window.__connectorSection : 'accounts';
+      const requested = window.__connectorSection || new URLSearchParams(location.search).get('section');
+      const current = CONNECTOR_SECTIONS.some(item => item.key === requested)
+        ? requested : 'accounts';
       for (const item of CONNECTOR_SECTIONS) {
-        const btn = el('button', 'btn s' + (item.key === current ? ' p' : ''), item.label);
+        const btn = textEl('button', 'btn s' + (item.key === current ? ' p' : ''), item.label);
         btn.type = 'button';
         btn.dataset.connectorSection = item.key;
         btn.setAttribute('aria-pressed', String(item.key === current));
@@ -12125,11 +12129,11 @@ const EFF_DESC = [
             doIt.disabled = true;
             try {
               const rr = await (await fetch('/api/perm/apply', { method: 'POST' })).json();
-              autoOut.appendChild(el('div', 'note ' + (rr.ok ? 'ok' : 'err'),
+              autoOut.appendChild(textEl('div', 'note ' + (rr.ok ? 'ok' : 'err'),
                 rr.message || (rr.ok ? '已调整' : '调整失败')));
               if (rr.ok) { refresh(); renderSettingsView(); }
             } catch (e) {
-              autoOut.appendChild(el('div', 'note err', '请求没发出去：' + (e.message || e)));
+              autoOut.appendChild(textEl('div', 'note err', '请求没发出去：' + (e.message || e)));
             } finally { doIt.disabled = false; }
           };
           autoOut.appendChild(doIt);
@@ -12146,13 +12150,13 @@ const EFF_DESC = [
           autoOut.appendChild(box);
         }
         if ((r.always || []).length) {
-          autoOut.appendChild(el('div', 'note',
+          autoOut.appendChild(textEl('div', 'note',
             '以下永远需要确认，开「完全访问」也不免：'
-            + '、'.join(r.always)));
+            + r.always.join('、')));
         }
       } catch (e) {
         autoOut.innerHTML = '';
-        autoOut.appendChild(el('div', 'note err', '体检没跑成：' + (e.message || e)));
+        autoOut.appendChild(textEl('div', 'note err', '体检没跑成：' + (e.message || e)));
       } finally {
         autoBtn.disabled = false;
       }
@@ -12552,7 +12556,7 @@ const EFF_DESC = [
         wsWrap.appendChild(count);
       } catch (e) {
         wsWrap.innerHTML = '';
-        wsWrap.appendChild(el('div', 'note err',
+        wsWrap.appendChild(textEl('div', 'note err',
           '列不出工作区文件：' + (e.message || e)));
         wsToggle.textContent = '选要一起带走的工作区文件';
       } finally {
@@ -12563,12 +12567,12 @@ const EFF_DESC = [
     const showResult = (r) => {
       out.innerHTML = '';
       if (!r || !r.ok) {
-        out.appendChild(el('div', 'note err', (r && r.message) || '打包失败'));
+        out.appendChild(textEl('div', 'note err', (r && r.message) || '打包失败'));
         return;
       }
       const enc = (r.entries || []).filter(e => e.encrypted).length;
       const wsN = (r.entries || []).filter(e => e.kind === '工作区').length;
-      out.appendChild(el('div', 'note ok', r.message || '已打包'));
+      out.appendChild(textEl('div', 'note ok', r.message || '已打包'));
       if (enc) {
         out.appendChild(el('div', 'note',
           '其中 ' + enc + ' 项隐私已加密。'
@@ -12582,7 +12586,7 @@ const EFF_DESC = [
       const wsWarn = (r.warnings || []);
       if (wsWarn.length) {
         const w = el('div', 'note err', '有 ' + wsWarn.length + ' 项没能带上：');
-        for (const t of wsWarn) w.appendChild(el('div', null, '· ' + t));
+        for (const t of wsWarn) w.appendChild(textEl('div', null, '· ' + t));
         out.appendChild(w);
       }
       load();
@@ -12602,7 +12606,7 @@ const EFF_DESC = [
         // >> 不能静默 <<
         // 打包失败用户必须知道 —— 否则点了没反应，
         // 他会以为已经打好而直接把包发出去。
-        out.appendChild(el('div', 'note err', '打包请求没发出去：' + (e.message || e)));
+        out.appendChild(textEl('div', 'note err', '打包请求没发出去：' + (e.message || e)));
       } finally {
         mkBtn.disabled = false; mkBtn2.disabled = false;
         mkBtn.textContent = '打包并设为当前';
@@ -12632,7 +12636,7 @@ const EFF_DESC = [
         for (const p of packs) list.appendChild(packRow(p));
       } catch (e) {
         list.innerHTML = '';
-        list.appendChild(el('div', 'note err', '读不到包列表：' + (e.message || e)));
+        list.appendChild(textEl('div', 'note err', '读不到包列表：' + (e.message || e)));
       }
     }
 
@@ -12740,7 +12744,7 @@ const EFF_DESC = [
       let old = host.querySelector('.dp-detail');
       if (old) old.remove();
       const d = el('div', 'dp-detail');
-      if (!r.ok) { d.appendChild(el('div', 'note err', r.message)); }
+      if (!r.ok) { d.appendChild(textEl('div', 'note err', r.message)); }
       else {
         d.appendChild(el('h5', null, esc(packId) + ' 的内容'));
         for (const e of (r.entries || [])) {
@@ -12878,11 +12882,11 @@ const EFF_DESC = [
           inp.value = '';
           refresh();
         } else {
-          out.appendChild(el('div', 'note err', r.detail || '保存失败'));
+          out.appendChild(textEl('div', 'note err', r.detail || '保存失败'));
         }
       } catch (e) {
         out.innerHTML = '';
-        out.appendChild(el('div', 'note err', '请求失败：' + e.message));
+        out.appendChild(textEl('div', 'note err', '请求失败：' + e.message));
       } finally {
         save.disabled = false; save.textContent = '保存';
       }
@@ -13347,18 +13351,22 @@ const EFF_DESC = [
   function panelMcp(host = dBody, section = 'servers') {
     if (section === 'accounts') { void renderConnectors(host); return; }
     if (section === 'mail') { void renderMail(host); return; }
-    panelMcpServers(host);
+    const content = el('div', '', '正在读取 MCP 连接…');
+    host.appendChild(content);
+    api('/api/mcp').then(mc => {
+      content.replaceChildren();
+      panelMcpServers(content, mc);
+    }).catch(error => { content.textContent = error.message || '读取 MCP 连接失败'; });
   }
 
-  function panelMcpServers(host) {
-    const mc = ST.mcp || {};
+  function panelMcpServers(host, mc) {
     const servers = mc.servers || [];
     const tools = mc.tools || [];
 
     const top = el('div', 'mk-bar');
-    top.innerHTML = `<b style="font-size:14px">MCP 接入</b>`
-      + `<span style="font-size:11.5px;color:var(--ink-3);font-family:var(--mono)">`
-      + `${servers.length} 个 server · ${mc.tool_count || tools.length} 个工具</span>`;
+    top.appendChild(el('b', '', 'MCP 接入'));
+    const counts = el('span', 'mk-sub', `${servers.length} 个 server · ${tools.length} 个工具`);
+    top.appendChild(counts);
     host.appendChild(top);
 
     const diagnostics = el('details', 'mcp-diagnostics');
@@ -13392,7 +13400,9 @@ const EFF_DESC = [
         probeBtn.textContent = '检查已启用的连接';
         return;
       }
-      const sum = el('div', 'note ' + (r.healthy ? '' : 'warn'));
+      const toolCount = (r.items || []).reduce((total, item) => total + (item.tool_count || 0), 0);
+      counts.textContent = `${servers.length} 个 server · ${toolCount} 个工具`;
+      const sum = el('div', 'note ' + (r.healthy === r.probed ? '' : 'warn'));
       sum.innerHTML = esc(r.note || '');
       result.appendChild(sum);
       for (const it of (r.items || [])) {
@@ -13401,7 +13411,7 @@ const EFF_DESC = [
           + '<div class="mk-ico mcp-result-icon">'
           + `${it.ok ? '✓' : '✕'}</div>`
           + `<div><b>${esc(it.server)}</b><div class="mk-sub">`
-          + `${it.ok ? it.tool_count + ' 个工具' : '连接失败，请检查此连接的地址和权限后重试。'}</div></div>`
+          + `${it.ok ? it.tool_count + ' 个工具' : esc(it.detail || '连接失败，请检查此连接的地址和权限后重试。')}</div></div>`
           + '</div>'
           + (it.tools && it.tools.length
             ? '<div class="sk-trig">' + it.tools.slice(0, 8)
@@ -13419,7 +13429,7 @@ const EFF_DESC = [
       list.style.marginTop = '14px';
       for (const s of servers) {
         const c = el('div', 'card mcp-card');
-        const on = !!s.enabled;
+        let on = !!s.enabled;
         c.innerHTML = `<div class="mk-card-h"><div><b>${esc(s.name)}</b>`
           + `<div class="mk-sub">${esc(s.command || s.url || '')}</div></div></div>`;
 
@@ -13444,7 +13454,7 @@ const EFF_DESC = [
               method: 'POST', body: { name: s.name, enabled: want },
             });
             if (r && r.ok) {
-              s.enabled = want;
+              on = s.enabled = !!r.enabled;
               sw.className = 'mcp-toggle ' + (want ? 'on' : 'off');
               sw.setAttribute('aria-pressed', want ? 'true' : 'false');
               sw.textContent = want ? '已开启' : '已关闭';
@@ -13458,10 +13468,10 @@ const EFF_DESC = [
               fb.style.color = 'var(--xb-alias-state-error-primary)';
               fb.textContent = (r && (r.error || r.note)) || '切换失败';
             }
-          } catch {
+          } catch (error) {
             sw.textContent = on ? '已开启' : '已关闭';
             fb.style.color = 'var(--xb-alias-state-error-primary)';
-            fb.textContent = '切换请求没发出去';
+            fb.textContent = error.message || '切换请求没发出去';
           }
           sw.disabled = false;
         };
@@ -13492,7 +13502,7 @@ const EFF_DESC = [
       presetBox.innerHTML = '<div class="note">正在读可接入的清单…</div>';
       let data;
       try {
-        data = await (await fetch('/api/mcp/presets')).json();
+        data = await api('/api/mcp/presets');
       } catch {
         presetBox.innerHTML = '<div class="note warn">读不到清单，可能是服务还没起来。</div>';
         return;
@@ -13519,10 +13529,7 @@ const EFF_DESC = [
         ? data.installable_count : list.filter(p => p.installable).length;
       const sum = el('div', 'note' + (n ? '' : ' warn'));
       sum.style.marginBottom = '9px';
-      sum.textContent = n
-        ? `这 ${list.length} 个里现在装得上 ${n} 个。剩下的是本机缺依赖，装好依赖这行会自己变绿 —— 不是坏了。`
-        : `这 ${list.length} 个现在一个都装不上：本机缺 Node.js。`
-          + '先用下面的「自带自检」，它不吃 Node，能当场验证 MCP 链路真的通。';
+      sum.textContent = `本机满足 ${n}/${list.length} 个预置工具的依赖。`;
       presetBox.appendChild(strip);
       presetBox.appendChild(sum);
 
@@ -13537,7 +13544,7 @@ const EFF_DESC = [
         const fb = el('div');
         fb.style.cssText = 'font-size:11.5px;margin-top:6px';
 
-        if (p.installed) {
+        if (p.installed && !p.needs_repair) {
           const t = el('span', 'st on');
           t.textContent = '已装上';
           bar.appendChild(t);
@@ -13572,9 +13579,12 @@ const EFF_DESC = [
           }
         } else {
           const keyIn = el('input', 'input');
-          keyIn.placeholder = p.needs_key ? `需要 ${p.needs_key}` : '';
+          keyIn.type = 'password';
+          keyIn.autocomplete = 'off';
+          keyIn.placeholder = p.needs_key || '';
           keyIn.style.marginRight = '7px';
-          const btn = el('button', 'btn p', '装上并开启');
+          const actionLabel = p.needs_repair ? '修复预置并开启' : '装上并开启';
+          const btn = el('button', 'btn p', actionLabel);
           btn.onclick = async () => {
             btn.disabled = true;
             btn.textContent = '正在装…（第一次可能较慢）';
@@ -13588,22 +13598,23 @@ const EFF_DESC = [
                 fb.textContent = r.note || '已装上';
                 btn.disabled = false;
                 btn.textContent = '已安装';
+                keyIn.value = '';
                 await refresh();
                 if (currentView() === 'mcp') renderPageView('mcp');
               } else {
                 fb.style.color = 'var(--xb-alias-state-error-primary)';
-                fb.textContent = (r && (r.error || r.note)) || '装不上';
+                fb.textContent = (r && (r.detail || r.error || r.note)) || '装不上';
                 btn.disabled = false;
-                btn.textContent = '装上并开启';
+                btn.textContent = actionLabel;
               }
             } catch {
               fb.style.color = 'var(--xb-alias-state-error-primary)';
               fb.textContent = '请求没发出去';
               btn.disabled = false;
-              btn.textContent = '装上并开启';
+              btn.textContent = actionLabel;
             }
           };
-          bar.appendChild(keyIn);
+          if (p.needs_key) bar.appendChild(keyIn);
           bar.appendChild(btn);
           if (p.needs_key) {
             fb.style.color = 'var(--ink-3)';
@@ -13663,7 +13674,7 @@ const EFF_DESC = [
         card.style.marginBottom = '10px';
         const title = el('div');
         title.style.cssText = 'display:flex;align-items:center;gap:8px;margin-bottom:6px';
-        const nm = el('b', '', p.name);
+        const nm = textEl('b', '', p.name);
         const chip = el('span', 'mk-sub',
           p.connected ? (p.expired ? '本机授权已过期' : '本机已保存授权') : '未授权');
         chip.style.color = p.connected
@@ -13931,7 +13942,7 @@ const EFF_DESC = [
       st.textContent = !m.ready ? `未配置。${m.missing ? '缺：' + m.missing : ''}`
         : `${m.provider_label} ${m.user_masked} · ${!tested ? '已配置，尚未自测' : lt.ok ? '上次自测通过' : '上次自测未通过'}`;
       host.appendChild(st);
-      if (notice) host.appendChild(el('div', 'note', notice));
+      if (notice) host.appendChild(textEl('div', 'note', notice));
       if (tested) {
         const line = el('div', 'mcp-probe');
         line.textContent = `上次自测 ${lt.at} — IMAP：${lt.imap || '—'} ｜ SMTP：${lt.smtp || '—'}`;
@@ -14739,7 +14750,7 @@ const EFF_DESC = [
       const detail = el('details', 'forum-round-detail');
       detail.dataset.round = String(rd.no);
       detail.open = openRounds.has(detail.dataset.round);
-      detail.append(el('summary', '', `第 ${rd.no} 轮 · ${FORUM_PHASE[rd.phase] || '记录'}`), forumRoundCard(rd));
+      detail.append(textEl('summary', '', `第 ${rd.no} 轮 · ${FORUM_PHASE[rd.phase] || '记录'}`), forumRoundCard(rd));
       thread.append(detail);
     }
     if (!forumHost || !forumHost.isConnected) stopForumPoll();
@@ -14874,7 +14885,7 @@ const EFF_DESC = [
     for (const employee of ((ST.employees || {}).items || [])) {
       const id = employee.employee_id || employee.id || '';
       if (!id || employee.enabled === false) continue;
-      const option = el('option', null, employee.name || employee.title || id); option.value = id; employeeSel.appendChild(option);
+      const option = textEl('option', null, employee.name || employee.title || id); option.value = id; employeeSel.appendChild(option);
     }
     employeeSel.value = (sched && sched.employee_id) || ST.employee_id || '';
 
@@ -14921,7 +14932,7 @@ const EFF_DESC = [
 
     scheduleModels().then(models => {
       for (const model of models) {
-        const option = el('option', null, model.label); option.value = model.id; modelSel.appendChild(option);
+        const option = textEl('option', null, model.label); option.value = model.id; modelSel.appendChild(option);
       }
       modelSel.value = (sched && sched.model) || '';
     });
@@ -15032,7 +15043,7 @@ const EFF_DESC = [
 
   async function panelLibrary() {
     const sp = ST.spaces || {};
-    const files = sp.files || [];
+    let files = sp.files || [];
     const knowledge = ST.knowledge || {};
     const index = knowledge.index || {};
 
@@ -15049,25 +15060,30 @@ const EFF_DESC = [
     const actions = el('div', 'lib-actions');
     const refreshBtn = el('button', 'btn s', '刷新索引');
     const refreshHint = el('span', 'tip');
+    async function refreshIndex() {
+      const d = await api('/api/library/index/refresh', {
+        method: 'POST', body: { uid: UID, space_id: knowledge.space_id || sp.active || '' },
+      });
+      files = d.files || [];
+      if (ST.spaces && ST.spaces.active === d.space_id) {
+        ST.knowledge = Object.assign({}, ST.knowledge, { space_id: d.space_id, index: d.index });
+        ST.spaces.files = files;
+      }
+      const state = head.querySelector('#lib-index-state');
+      state.textContent = d.index.ready ? '已就绪' : '未刷新';
+      state.className = 'st ' + (d.index.ready ? 'on' : 'off');
+      stats.textContent = '文件 ' + d.index.files + ' · 可检索 ' + d.index.indexed;
+      renderLibraryFiles();
+      return d;
+    }
     refreshBtn.onclick = async () => {
       refreshBtn.disabled = true;
       refreshBtn.textContent = '扫描中…';
       refreshHint.textContent = '';
       try {
-        const d = await api('/api/library/index/refresh', {
-          method: 'POST', body: { uid: UID, space_id: knowledge.space_id || sp.active || '' },
-        });
-        ST.knowledge = Object.assign({}, ST.knowledge, { space_id: d.space_id, index: d.index });
-        const state = $('lib-index-state');
-        const summary = $('lib-index-stats');
-        if (state) { state.textContent = d.index.ready ? '已就绪' : '未刷新'; state.className = 'st ' + (d.index.ready ? 'on' : 'off'); }
-        if (summary) summary.textContent = '文件 ' + (d.index.files || 0) + ' · 可检索 ' + (d.index.indexed || 0)
-          + (d.index.added ? ' · 新增 ' + d.index.added : '')
-          + (d.index.changed ? ' · 修改 ' + d.index.changed : '')
-          + (d.index.removed ? ' · 删除 ' + d.index.removed : '');
+        const d = await refreshIndex();
         refreshHint.textContent = '已更新：新增 ' + (d.index.added || 0) + '，修改 '
           + (d.index.changed || 0) + '，删除 ' + (d.index.removed || 0) + '。';
-        renderLibraryFiles();
       } catch (err) {
         refreshHint.textContent = '刷新失败：' + (err && err.message || err);
       } finally {
@@ -15079,7 +15095,7 @@ const EFF_DESC = [
 
     const importCard = el('div', 'card lib-import-card');
     importCard.innerHTML = '<h5>批量导入到当前空间</h5>'
-      + '<p class="lib-sub">可多选或拖放文件，单个最大 30MB；分块上传完成后自动刷新知识索引。</p>';
+      + '<p class="lib-sub">可多选或拖放文件，单个最大 30 MB。上传后自动刷新索引，支持检索 4 MB 以内的文本、DOCX 和可提取文本的 PDF。</p>';
     const drop = el('div', 'lib-drop');
     drop.tabIndex = 0; drop.setAttribute('role', 'button');
     drop.setAttribute('aria-label', '选择或拖放要导入的文件');
@@ -15088,6 +15104,8 @@ const EFF_DESC = [
     fileInput.type = 'file'; fileInput.multiple = true; fileInput.hidden = true; fileInput.id = 'lib-import-input';
     drop.appendChild(fileInput); importCard.appendChild(drop);
     const importList = el('div', 'lib-import-list'); importCard.appendChild(importList);
+    const importStatus = el('div', 'tip');
+    importStatus.setAttribute('role', 'status'); importCard.appendChild(importStatus);
     DB.appendChild(importCard);
     let importing = false;
     const chunkSize = 128 * 1024;
@@ -15129,7 +15147,7 @@ const EFF_DESC = [
           const part = file.slice(offset, Math.min(file.size, offset + chunkSize));
           const buffer = await part.arrayBuffer();
           const result = await api('/api/library/import/chunk', {
-            method: 'POST', body: { token, data_b64: toBase64(buffer) },
+            method: 'POST', body: { token, offset, data_b64: toBase64(buffer) },
           });
           fill.style.width = Math.round(result.written / file.size * 100) + '%';
           label.textContent = '上传中 ' + Math.round(result.written / file.size * 100) + '%';
@@ -15138,32 +15156,36 @@ const EFF_DESC = [
         token = '';
         label.textContent = '已导入：' + done.name;
         fill.style.width = '100%'; row.classList.add('ok');
+        return true;
       } catch (err) {
         if (token) await api('/api/library/import/abort', { method: 'POST', body: { token } }).catch(() => {});
         label.textContent = '失败：' + (err && err.message || err);
         row.classList.add('bad');
         const retry = el('button', 'btn s', '重试');
-        retry.onclick = () => importOne(file, row);
+        retry.onclick = () => importFiles([file], row);
         actions.appendChild(retry);
+        return false;
       }
     }
 
-    async function importFiles(fileList) {
+    async function importFiles(fileList, retryRow) {
       const files = Array.from(fileList || []);
       if (!files.length || importing) return;
-      if (files.length > 20) { note('warn', '一次最多导入 20 个文件。'); return; }
+      if (files.length > 20) { importStatus.textContent = '一次最多导入 20 个文件。'; return; }
       importing = true; drop.setAttribute('aria-busy', 'true'); drop.classList.add('busy');
+      let succeeded = 0;
+      importStatus.textContent = '正在导入…';
       try {
-        for (const file of files) await importOne(file, importRow(file));
-        const indexed = await api('/api/library/index/refresh', {
-          method: 'POST', body: { uid: UID, space_id: knowledge.space_id || sp.active || '' },
-        });
-        ST.knowledge = Object.assign({}, ST.knowledge, { space_id: indexed.space_id, index: indexed.index });
-        await refresh();
-        renderLibraryFiles();
-        note('ok', '批量导入完成，知识索引已刷新。');
+        for (const file of files) {
+          if (await importOne(file, retryRow || importRow(file))) succeeded++;
+        }
+        importStatus.textContent = '成功 ' + succeeded + ' 个，失败 ' + (files.length - succeeded) + ' 个。';
+        if (succeeded) {
+          await refreshIndex();
+          importStatus.textContent += '知识索引已刷新。';
+        }
       } catch (err) {
-        note('err', '批量导入收尾失败：' + (err && err.message || err));
+        importStatus.textContent += '刷新索引失败：' + (err && err.message || err);
       } finally {
         importing = false; drop.removeAttribute('aria-busy'); drop.classList.remove('busy');
         fileInput.value = '';
@@ -15285,7 +15307,7 @@ const EFF_DESC = [
           + '&q=' + encodeURIComponent(q) + '&limit=20');
         results.innerHTML = '';
         if (!d.ok || !(d.items || []).length) {
-          results.appendChild(el('div', 'note warn', d.detail || '没有找到匹配内容。'));
+          results.appendChild(textEl('div', 'note warn', d.detail || '没有找到匹配内容。'));
           return;
         }
         for (const item of d.items) {
@@ -15319,7 +15341,7 @@ const EFF_DESC = [
       }
       for (const f of files) {
         const a = el('a', 'file');
-        a.href = '/api/file?path=' + encodeURIComponent(f.rel);
+        a.href = '/api/library/file?' + new URLSearchParams({ space_id: knowledge.space_id || sp.active, rel: f.rel });
         a.download = f.name; a.target = '_blank';
         a.innerHTML = `<span class="ext">${extOf(f.name)}</span>`
           + `<span class="nm">${esc(f.name)}</span><span class="sz">${fmtSize(f.size)}</span>`;
@@ -15700,7 +15722,7 @@ const EFF_DESC = [
         if (!ACTIVE_SESSION_ID && active) setActiveSession(active, false);
       } catch (err) {
         box.innerHTML = '';
-        box.appendChild(el('div', 'sess-empty', '会话列表读不出来：' + (err && err.message || err)));
+        box.appendChild(textEl('div', 'sess-empty', '会话列表读不出来：' + (err && err.message || err)));
         return;
       }
       const signature = JSON.stringify([active, ACTIVE_SESSION_ID, items.map(s => [
@@ -15724,7 +15746,7 @@ const EFF_DESC = [
         if (s.archived) bits.push('已归档');
         if (s.count) bits.push(s.count + ' 条');
         if (s.last_active) bits.push(ago(s.last_active));
-        b.appendChild(el('div', 'sess-m', bits.join(' · ')));
+        b.appendChild(textEl('div', 'sess-m', bits.join(' · ')));
         b.title = s.space_id ? ('空间：' + s.space_id + ' · 右侧按钮管理会话') : '右侧按钮管理会话';
         b.onclick = () => switchSession(s.session_id);
         const more = el('button', 'sess-more', '⋯');
@@ -15764,9 +15786,9 @@ const EFF_DESC = [
     }
   }
 
-  async function switchSession(sessionId) {
+  async function switchSession(sessionId, reload = false) {
     const id = String(sessionId || '').trim();
-    if (!id || id === ACTIVE_SESSION_ID) return;
+    if (!id || (!reload && id === ACTIVE_SESSION_ID)) return;
     const generation = ++sessionSwitchGeneration;
     try {
       const r = await fetch('/api/sessions/detail?uid=' + encodeURIComponent(UID)
@@ -15792,9 +15814,10 @@ const EFF_DESC = [
           if (generation !== sessionSwitchGeneration) return;
         }
       }
+      for (const ask of d.pending_asks || []) fragment.appendChild(renderAskCard(ask));
       log.appendChild(fragment);
       if (LAYOUT.rightbar.open) renderTraj();
-      if (!d.history || !d.history.length) showEmptyChat();
+      if (!d.history?.length && !d.pending_asks?.length) showEmptyChat();
       if (activeTurn?.session_id === ACTIVE_SESSION_ID) showPending();
       renderQueue(); flushQueue();
       await renderSessions();
@@ -15943,7 +15966,7 @@ const EFF_DESC = [
 
   async function restoreDesktopWork(work) {
     if (!work) return;
-    switchView(work.view);
+    if (!linkedView) switchView(work.view);
     const key = 'wda_update_draft:' + UID + ':' + ACTIVE_SESSION_ID;
     localStorage.setItem(key, work.draft);
     input.value = work.draft;
@@ -16040,8 +16063,8 @@ const EFF_DESC = [
       button.disabled = !!item.disabled;
       const icon = el('span', 'ts-result-icon'); icon.innerHTML = ICO[item.icon] || ICO.search;
       const copy = el('span', 'ts-result-copy');
-      copy.appendChild(el('b', null, item.label)); copy.appendChild(el('span', null, item.hint || ''));
-      button.appendChild(icon); button.appendChild(copy); button.appendChild(el('span', 'ts-result-kind', item.kind));
+      copy.appendChild(textEl('b', null, item.label)); copy.appendChild(textEl('span', null, item.hint || ''));
+      button.appendChild(icon); button.appendChild(copy); button.appendChild(textEl('span', 'ts-result-kind', item.kind));
       button.onclick = () => runCommand(item);
       host.appendChild(button);
     });
@@ -16408,13 +16431,19 @@ const EFF_DESC = [
   // 骨架 + 出错提示必须**不依赖网络**，保证界面永远可点。
   renderSide({});
 
+  const panelLink = new URLSearchParams(location.search);
+  const linkedView = panelLink.get('view');
+  if (self !== top && panelLink.get('embedded') === '1') $('frame').setAttribute('data-embedded', '');
+
   initDesktopUpdate()
     .then(async work => {
       await loadSettings();
       initPermSwitch();
       await refresh();
+      if (linkedView && currentView() === 'chat' && VIEWS.some(view => view.id === linkedView)) switchView(linkedView);
       if (work) await restoreDesktopWork(work);
       else {
+        if (ACTIVE_SESSION_ID && currentView() === 'chat') await switchSession(ACTIVE_SESSION_ID, true);
         const draft = localStorage.getItem('wda_update_draft:' + UID + ':' + ACTIVE_SESSION_ID);
         if (draft && !input.value) { input.value = draft; grow(); }
       }

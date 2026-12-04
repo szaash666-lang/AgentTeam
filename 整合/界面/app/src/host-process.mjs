@@ -116,7 +116,9 @@ export class HostProcess {
     const child = this.#child
     if (child === undefined) return
     this.#stopping = true
-    if (now) child.kill()
+    // AgentTeam owns a separate Python process tree. Give its Host the shutdown
+    // message even during a restart (Windows terminateProcess cannot run a JS signal handler).
+    if (now && this.#options.env.DS_BOT_KERNEL !== 'agentteam') child.kill()
     else {
       if (child.connected) child.send({ type: 'shutdown' }, (error) => { if (error) console.error(error) })
       if (!await settlesWithin(this.#exit, 10_000)) child.kill()

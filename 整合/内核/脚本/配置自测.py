@@ -5,6 +5,8 @@ import ast
 import os
 import sys
 import tempfile
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
@@ -44,6 +46,18 @@ def main() -> int:
                 ok, note = config.save_config({"ai": {"model": "x"}})
             check(not ok and "密钥" not in note and path.read_bytes() == before, "替换失败应保持原文件且不泄露密钥")
 
+            names = ["test-a", "test-b", "test-c", "test-d"]
+            start = threading.Barrier(len(names))
+
+            def add_server(name):
+                start.wait()
+                return config.save_config({"mcp": {"servers": {name: {"command": name}}}})
+
+            with ThreadPoolExecutor(max_workers=len(names)) as pool:
+                check(all(ok for ok, _ in pool.map(add_server, names)), "并发保存 MCP 配置失败")
+            servers = yaml.safe_load(path.read_text(encoding="utf-8"))["mcp"]["servers"]
+            check(set(servers) == set(names), "并发添加的 MCP 配置被覆盖")
+
             with patch.dict(os.environ, {
                 "AI_PROVIDER": "deepseek",
                 "DEEPSEEK_API_KEY": "deep-key",
@@ -78,7 +92,7 @@ def main() -> int:
                     raise AssertionError(f"范围错误未拒绝：{bad}")
 
             check(config._anchor_path("数据/工作区").is_absolute(), "相对路径必须锚定项目根")
-            check(config._anchor_path("D:/临时数据").as_posix().startswith("D:/"), "绝对路径不应受 cwd 影响")
+            check(config._anchor_path(str(root)) == root, "绝对路径不应受 cwd 影响")
 
     startup = Path(__file__).resolve().parents[1] / "启动.py"
     tree = ast.parse(startup.read_text(encoding="utf-8"))

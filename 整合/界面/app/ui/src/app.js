@@ -20,6 +20,7 @@ import { MENTION_ORIGIN } from '../../../ds-bot/src/client/text.js'
 import { allThemes, effectsOf, flatWidthOf, layoutOf, themeCss, themesOf, widthOf } from '../../../ds-bot/src/client/themes.js'
 import { appearanceCss, onSafeAppearance, pictureUrl, safeAppearance, watchSafeAppearance } from '../../../ds-bot/src/client/appearance.js'
 import { call } from '../../../ds-bot/src/client/api.js'
+import { nativeKernel } from './api.js'
 import { readAppearance } from '../../../ds-bot/src/shared/appearance.js'
 import { paintMode } from './mode.js'
 import { Chat } from './chat.js'
@@ -316,6 +317,24 @@ function ConnectionBanner({ useConnection, onReconnect }) {
   isError && typeof onReconnect === 'function'
     ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm dsb-conn-btn', onClick: onReconnect }, t('Reconnect'))
     : null)
+}
+
+function NewKernelChat({ bot, actions }) {
+  const [busy, setBusy] = useState(false)
+  const create = async () => {
+    setBusy(true)
+    try {
+      await actions.newPart(bot.id, bot.sessionId)
+    } catch (error) {
+      actions.reportError?.(error, 'new-part')
+    } finally {
+      setBusy(false)
+    }
+  }
+  return h('button', {
+    type: 'button', className: 'bt-soft bt-soft-sm dsb-new-kernel-chat',
+    disabled: busy, onClick: create,
+  }, t('New chat'))
 }
 
 export function App({ initialTeam } = {}) {
@@ -965,7 +984,10 @@ export function App({ initialTeam } = {}) {
               readOnly,
               sidebarWide: isNarrow ? drawerOpen : !classicHidden,
             })
-            : h(HeaderPill, { ...views, sessionId: shown, useSession: team.sessionHook(shown), PendingLearning, dockOwnsForegroundApprovals: !viewingSubagent }))),
+            : h(HeaderPill, { ...views, sessionId: shown, useSession: team.sessionHook(shown), PendingLearning,
+              dockOwnsForegroundApprovals: !viewingSubagent })),
+        nativeKernel() && chat && bots.includes(chat) && chat.sessionId === shown && !readOnly
+          ? h(NewKernelChat, { key: chat.id, bot: chat, actions }) : null),
       h(ChatErrorBoundary, { name: 'chat', resetKey: `${surfaceMode}:${chatKey ?? ''}`, variant: 'pane', actions },
         h(Chat, { key: chatKey, sessionId: shown, team, classic: Boolean(shownAgent), onViewingSubagentChange: setViewingSubagent })))
       : (inClassicMode

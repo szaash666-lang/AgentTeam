@@ -203,7 +203,7 @@ def test_schedule_trigger() -> None:
 
 
 def test_subagent_runner_identity() -> None:
-    agent = object.__new__(Agent)
+    agent = Agent()
     seen: list[tuple[str, str, str]] = []
 
     class Bus:

@@ -267,7 +267,7 @@ const apiStubPlugin = {
       loader: 'js',
     }))
     bundler.onLoad({ filter: /^feed-stub$/, namespace: 'vc' }, () => ({
-      contents: 'export const openFeed = (cb) => { if (globalThis.__vcSetFeed) globalThis.__vcSetFeed(cb); return () => {} }',
+      contents: 'export const nativeKernel = () => false\nexport const uploadChatFile = () => { throw new Error("Unexpected native upload in DSH") }\nexport const openFeed = (cb) => { if (globalThis.__vcSetFeed) globalThis.__vcSetFeed(cb); return () => {} }',
       loader: 'js',
     }))
   },

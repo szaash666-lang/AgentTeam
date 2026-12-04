@@ -218,12 +218,10 @@ def _serve_web_static(path: str) -> Response | None:
     try:
         根 = WEB_STATIC_ROOT.resolve()
         目标 = (根 / 相对).resolve()
-    except (OSError, ValueError):
+        if 目标.is_dir():
+            目标 = (目标 / "index.html").resolve()
+    except (OSError, RuntimeError, ValueError):
         return None
-
-    # 目录 -> 补 index.html
-    if 目标.is_dir():
-        目标 = 目标 / "index.html"
 
     # >> 逃逸检查 <<
     try:
@@ -276,11 +274,11 @@ def _serve_shell_dist(path: str) -> Response | None:
         return None
     try:
         target = (root / path.lstrip("/")).resolve()
+        if target.is_dir():
+            target = (target / "index.html").resolve()
         target.relative_to(root)
-    except (OSError, ValueError):
+    except (OSError, RuntimeError, ValueError):
         return None
-    if target.is_dir():
-        target = target / "index.html"
     if not target.is_file():
         return None
     suffix = target.suffix.lower()
@@ -335,8 +333,14 @@ def _host_name(value: str) -> str:
 
 
 _AUTH_COOKIE = "agentteam_session"
+_AUTH_PAGES = frozenset({"/", "/index.html", "/console"})
+_LOGIN_PAGE = """<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>登录 · Agent Team</title></head>
+<body><script src="/server-auth.js" data-login-page></script></body></html>"""
 _AUTH_PUBLIC_PATHS = frozenset({
-    "/", "/index.html", "/styles.css", "/app.js", "/avatar.svg",
+    "/styles.css", "/app.js", "/avatar.svg",
     "/release.json", "/agentteam-ui.png", "/agentteam.png", "/agentteam.ico",
     "/server-auth.js",
 })
@@ -370,7 +374,7 @@ class ServerAuth:
                 continue
             raw, _, signature = value.partition(".")
             expected = hmac.new(self._key, raw.encode("utf-8"), hashlib.sha256).hexdigest()
-            if not signature or not hmac.compare_digest(signature, expected):
+            if not signature.isascii() or not hmac.compare_digest(signature, expected):
                 return False
             expires = self._sessions.get(raw, 0)
             if expires < time.time():
@@ -493,9 +497,11 @@ def request_trusted(scope: dict) -> tuple[bool, str]:
 class WS:
     """把 ASGI 的那几条消息包一下，用起来跟 FastAPI 的 WebSocket 差不多。"""
 
-    __slots__ = ("scope", "_receive", "_send", "_accepted", "_closed", "uid")
+    __slots__ = ("scope", "_receive", "_send", "_accepted", "_closed", "_auth", "uid")
 
-    def __init__(self, scope: dict, receive: Callable, send: Callable) -> None:
+    def __init__(self, scope: dict, receive: Callable, send: Callable,
+                 auth: ServerAuth | None = None) -> None:
+        self._auth = auth
         self.scope = scope
         self._receive = receive
         self._send = send
@@ -511,10 +517,16 @@ class WS:
         await self._send({"type": "websocket.accept"})
         self._accepted = True
 
+    async def _check_session(self) -> None:
+        if self._auth is not None and not self._auth.authenticated(self.scope):
+            await self.close(code=1008)
+            raise WSDisconnect()
+
     async def receive_text(self) -> str:
         msg = await self._receive()
         if msg.get("type") == "websocket.disconnect":
             raise WSDisconnect()
+        await self._check_session()
         text = msg.get("text")
         if text is None:
             text = (msg.get("bytes") or b"").decode("utf-8", "replace")
@@ -530,6 +542,7 @@ class WS:
     async def send_json(self, obj: Any) -> None:
         if self._closed:
             return
+        await self._check_session()
         await self._send({
             "type": "websocket.send",
             "text": json.dumps(obj, ensure_ascii=False),
@@ -586,8 +599,7 @@ class MiniApp:
     def post(self, path: str):
         """POST 处理器收两个参数：查询串和 JSON 体。
 
-        体解析失败时给空 dict，由处理器自己报错 —— 别在这儿抛，
-        否则客户端拿到的是一个没有上下文的 500。
+        空请求体传入空 dict。无效的 JSON 在调用处理器前被拒绝。
         """
         def deco(fn: Callable[[dict, dict], Awaitable[Response]]):
             self._post[path] = fn
@@ -656,6 +668,9 @@ class MiniApp:
                 return
             if method == "POST" and path in ("/api/auth", "/api/auth/logout"):
                 body = await _read_body(receive)
+                if isinstance(body, Response):
+                    await body.send(send)
+                    return
                 if path.endswith("logout"):
                     await self.auth.logout(scope).send(send)
                     return
@@ -669,7 +684,10 @@ class MiniApp:
                 return
             public = method in ("GET", "HEAD") and path in _AUTH_PUBLIC_PATHS
             if not public and not self.auth.authenticated(scope):
-                await Response.error(401, "请先登录").send(send)
+                if method in ("GET", "HEAD") and path in _AUTH_PAGES:
+                    await Response.html(_LOGIN_PAGE).send(send)
+                else:
+                    await Response.error(401, "请先登录").send(send)
                 return
 
         raw_qs = scope.get("query_string") or b""
@@ -686,12 +704,29 @@ class MiniApp:
         client = scope.get("client") or ()
         query["__peer__"] = [str(client[0]) if client else ""]
 
+        if path == "/api/bot":
+            # DS Bot's channel does not include the native console's browser UID.
+            # This preference is separate from the authenticated server session.
+            from http.cookies import SimpleCookie, CookieError
+            cookie = SimpleCookie()
+            try:
+                cookie.load(_header_map(scope).get("cookie", ""))
+            except CookieError:
+                pass
+            if "wda_ui_uid" in cookie:
+                query["uid"] = [cookie["wda_ui_uid"].value[:64]]
+
         if method == "POST":
             fn_post = self._post.get(path)
             if fn_post is None:
                 await Response.error(404, f"没有这个路径：{path}").send(send)
                 return
-            body = await _read_body(receive)
+            # 上传接口接收最多 30 MiB 的文件，其 base64 占 40 MiB。
+            limit = 40 * 1024 * 1024 + 64 * 1024 if path == "/api/upload" else 256 * 1024
+            body = await _read_body(receive, limit)
+            if isinstance(body, Response):
+                await body.send(send)
+                return
             try:
                 resp = await fn_post(query, body)
             except Exception as exc:  # noqa: BLE001
@@ -776,7 +811,7 @@ class MiniApp:
             await send({"type": "websocket.close", "code": 1008})
             return
 
-        ws = WS(scope, receive, send)
+        ws = WS(scope, receive, send, self.auth)
         try:
             await fn(ws)
         except WSDisconnect:
@@ -788,27 +823,30 @@ class MiniApp:
                 await ws.close()
 
 
-async def _read_body(receive: Callable, limit: int = 256 * 1024) -> dict:
-    """读请求体并解析成 dict。读不动或者不是 JSON 就给空 dict。"""
+async def _read_body(receive: Callable, limit: int = 256 * 1024) -> dict | Response:
     chunks: list[bytes] = []
     total = 0
     while True:
         msg = await receive()
         if msg.get("type") != "http.request":
-            break
+            return Response.error(400, "请求体不完整")
         chunk = msg.get("body") or b""
-        chunks.append(chunk)
         total += len(chunk)
-        if not msg.get("more_body") or total > limit:
+        if total > limit:
+            return Response.error(413, "请求体超过大小上限")
+        chunks.append(chunk)
+        if not msg.get("more_body"):
             break
     raw = b"".join(chunks)
     if not raw:
         return {}
     try:
-        data = json.loads(raw.decode("utf-8", "replace"))
-    except (ValueError, TypeError):
-        return {}
-    return data if isinstance(data, dict) else {}
+        data = json.loads(raw.decode("utf-8"))
+    except (ValueError, RecursionError):
+        return Response.error(400, "请求体必须是有效的 JSON")
+    if not isinstance(data, dict):
+        return Response.error(400, "请求体必须是 JSON 对象")
+    return data
 
 
 __all__ = ["MiniApp", "Response", "WS", "WSDisconnect"]

@@ -20,6 +20,7 @@ uvicorn 撞端口时只吐一行英文：
 
 from __future__ import annotations
 
+import json
 import os
 import socket
 import sys
@@ -38,20 +39,20 @@ def _can_bind(host: str, port: int) -> bool:
     绝大多数情况走这一条就够了。
     """
     try:
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        with socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET, socket.SOCK_STREAM) as s:
             s.bind((host, port))
         return True
     except OSError:
         return False
 
 
-def _accepts_connection(port: int, timeout: float = 0.4) -> bool:
+def _accepts_connection(port: int, host: str, timeout: float = 0.4) -> bool:
     """有没有东西真的在 accept 连接。
 
     只探 127.0.0.1 —— 探 0.0.0.0 是非法的连接目标，会一直卡到超时。
     """
     try:
-        with socket.create_connection(("127.0.0.1", port), timeout=timeout):
+        with socket.create_connection((host, port), timeout=timeout):
             return True
     except (OSError, TimeoutError, socket.timeout):
         return False
@@ -66,15 +67,16 @@ def port_status(host: str, port: int, allow_lan: bool = False) -> str:
                               这种情况 uvicorn 靠 SO_REUSEADDR 照样能起，算 free
       3. 是不是我们自己     —— 真的有人在听，问一句 /api/status
     """
-    if _can_bind(host, port):
+    if _can_bind("0.0.0.0" if allow_lan else host, port):
         return "free"
 
     # 绑不上。可能是真被占了，也可能只是上一个进程刚退出、端口还在 TIME_WAIT。
     # 后者不该判成 busy —— 那会导致「关掉立刻重开」被误报成端口冲突。
-    if not _accepts_connection(port):
+    probe_host = "127.0.0.1" if allow_lan else host
+    if not _accepts_connection(port, probe_host):
         return "free"
 
-    return "ours" if is_our_instance(port) else "busy"
+    return "ours" if is_our_instance(port, probe_host) else "busy"
 
 
 def _http_get(host: str, port: int, path: str, timeout: float = 0.8) -> str:
@@ -86,7 +88,7 @@ def _http_get(host: str, port: int, path: str, timeout: float = 0.8) -> str:
     """
     req = (
         f"GET {path} HTTP/1.0\r\n"
-        f"Host: {host}\r\n"
+        f"Host: {'[' + host + ']' if ':' in host else host}:{port}\r\n"
         f"User-Agent: wda-startup-probe\r\n"
         f"Connection: close\r\n\r\n"
     ).encode("ascii")
@@ -116,11 +118,17 @@ def is_our_instance(port: int, host: str = "127.0.0.1") -> bool:
     判据是 ``/api/status`` 的响应里有 ``"channel": "local"`` ——
     这是本控制台独有的字段，别的程序不会恰好也这么答。
     """
-    body = _http_get(host, port, "/api/status")
-    if not body:
-        return False
-    # 不做完整 JSON 解析，省一层导入；这个字段是我们自己写的，格式固定
-    return '"channel"' in body and '"local"' in body
+    def get(path: str) -> dict:
+        try:
+            payload = json.loads(_http_get(host, port, path))
+        except ValueError:
+            return {}
+        return payload if isinstance(payload, dict) else {}
+
+    if get("/api/status").get("channel") == "local":
+        return True
+    auth = get("/api/auth/status")
+    return auth.get("ok") is True and auth.get("server_mode") is True and auth.get("authenticated") is False
 
 
 def _app_window_enabled() -> bool:

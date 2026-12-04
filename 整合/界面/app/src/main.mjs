@@ -46,6 +46,7 @@ import { detectInstalledApps, openInExternalApp, OpenInAppStore, withinRoot } fr
 installSocketTosGuard()
 
 const { rm } = disk.promises
+const kernel = process.env.DS_BOT_KERNEL === 'dsh' ? 'dsh' : 'agentteam'
 
 const IPC = {
   caption: 'ds-bot:caption-colors', nativeTheme: 'ds-bot:native-theme', fullscreen: 'ds-bot:fullscreen',
@@ -868,7 +869,7 @@ function dshTelemetryEnv(dataDir) {
 function newHost() {
   // A Host of an attempt that a retry has replaced no longer stands for the start.
   const mine = attempt
-  const baseEnv = { ...process.env, DS_BOT_KERNEL: 'agentteam', ...dshTelemetryEnv(places.dataDir), DSH_HOME: places.dataDir, DS_BOT_PORT: String(port), DS_BOT_APP: '1', DS_BOT_APP_VERSION: app.getVersion(), DS_BOT_UI_DIR: join(here, '..', 'ui', 'dist'), DS_BOT_USER_DSH_HOME: userDshHome(), DS_BOT_RUNTIME_DIR: runtimeDir(), ...(app.isPackaged && process.platform === 'darwin' ? { DS_BOT_COMPUTER_HELPER_HOME: join(app.getPath('userData'), 'computer-use') } : {}), ...(places.workspace ? { DS_BOT_WORKSPACE: places.workspace } : {}) }
+  const baseEnv = { ...process.env, DS_BOT_KERNEL: kernel, ...dshTelemetryEnv(places.dataDir), DSH_HOME: places.dataDir, DS_BOT_PORT: String(port), DS_BOT_APP: '1', DS_BOT_APP_VERSION: app.getVersion(), DS_BOT_UI_DIR: join(here, '..', 'ui', 'dist'), DS_BOT_USER_DSH_HOME: userDshHome(), DS_BOT_RUNTIME_DIR: runtimeDir(), ...(app.isPackaged && process.platform === 'darwin' ? { DS_BOT_COMPUTER_HELPER_HOME: join(app.getPath('userData'), 'computer-use') } : {}), ...(places.workspace ? { DS_BOT_WORKSPACE: places.workspace } : {}) }
   const env = proxyBridge ? proxyBridge.applyHostEnv(baseEnv) : baseEnv
   const child = new HostProcess({
     entry: join(here, 'host.mjs'),
@@ -890,7 +891,7 @@ function newHost() {
 function newCheck(home, list) {
   const cwd = join(home, 'profiles', CHECK_PROFILE)
   mkdirSync(cwd, { recursive: true })
-  return new HostProcess({ entry: join(here, 'host.mjs'), cwd, env: { ...process.env, DSH_HOME: home, DS_BOT_PORT: '0', DS_BOT_CHECK: list, DS_BOT_RUNTIME_DIR: runtimeDir() }, pnpm: pnpmEntry(), onFailure: () => {}, output: hostOutput, redactOutput: false })
+  return new HostProcess({ entry: join(here, 'host.mjs'), cwd, env: { ...process.env, DS_BOT_KERNEL: 'dsh', DSH_HOME: home, DS_BOT_PORT: '0', DS_BOT_CHECK: list, DS_BOT_RUNTIME_DIR: runtimeDir() }, pnpm: pnpmEntry(), onFailure: () => {}, output: hostOutput, redactOutput: false })
 }
 
 /**
@@ -1839,9 +1840,9 @@ const updatePrefsFile = () => join(app.getPath('userData'), 'update-prefs.json')
 // translocated macOS installs and Linux debs ask to download the new version. Throwaway runs
 // check only a given feed and never ask.
 function startUpdates() {
-  const feed = process.env.DS_BOT_UPDATE_URL || undefined
+  const feed = (kernel === 'agentteam' ? process.env.AT_UPDATE_URL : process.env.DS_BOT_UPDATE_URL)?.trim() || undefined
   const throwaway = Boolean(process.env.DS_BOT_HOME)
-  if (!app.isPackaged || (throwaway && feed === undefined)) return undefined
+  if (!app.isPackaged || ((kernel === 'agentteam' || throwaway) && feed === undefined)) return undefined
   const autoUpdate = readAutoUpdate(updatePrefsFile())
   if (process.platform === 'darwin') {
     const bundle = resolveMacAppBundle(process.execPath)
@@ -2327,10 +2328,10 @@ async function offerUpdate(mine) {
 // The banner's buttons: 〔下载〕 and 「手动下载」 open the release page; 〔重试〕 after a failed
 // download checks again.
 function updateAct(name) {
-  if (!failed) return
+  if (!failed || updates === undefined) return
   if (name === 'manualDownload' || offered?.page) {
-    const page = offered?.page ?? RELEASE_PAGE
-    if (!process.env.DS_BOT_HOME) void electronShell.openExternal(page)
+    const page = offered?.page ?? (kernel === 'dsh' ? RELEASE_PAGE : undefined)
+    if (page && !process.env.DS_BOT_HOME) void electronShell.openExternal(page)
     return
   }
   if (updates === undefined || updates.state().phase !== 'failed') return

@@ -38,6 +38,7 @@ from pathlib import Path
 
 from .config import SPACES_DIR
 from .logging_setup import get_logger
+from .space_files import space_files
 
 log = get_logger("spaces")
 
@@ -262,15 +263,7 @@ class SpaceStore:
         """空间里的文件清单。只在设置里露出、供控制台渲染。"""
         d = self.dir(slug)
         out: list[dict] = []
-        if not d.exists():
-            return out
-        try:
-            items = sorted(d.rglob("*"), key=lambda p: p.stat().st_mtime, reverse=True)
-        except OSError:
-            return out
-        for p in items:
-            if not p.is_file() or p.name.startswith("."):
-                continue
+        for p in space_files(d):
             try:
                 st = p.stat()
             except OSError:
@@ -281,9 +274,8 @@ class SpaceStore:
                 "size": st.st_size,
                 "mtime": st.st_mtime,
             })
-            if limit and len(out) >= limit:
-                break
-        return out
+        out.sort(key=lambda item: item["mtime"], reverse=True)
+        return out[:limit] if limit else out
 
     def snapshot(self, slug: str, *, limit: int = 200) -> list[dict]:
         """返回可嵌入会话的空间目录快照，不暴露空间外绝对路径。"""

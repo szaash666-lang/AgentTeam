@@ -16,11 +16,8 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
-import os
 import re
-import shutil
 from dataclasses import dataclass
-from datetime import datetime
 from typing import Any, Callable
 
 from ..logging_setup import get_logger
@@ -866,50 +863,16 @@ class ToolBox:
             return ToolResult(False, "删除前检测到文件被外部修改，拒绝删除")
         prepared = self._snapshot_before(rel, latest)
         p = self.ws.resolve(rel)
-        # >> 走回收站，不真删 <<
-        # 用户 2026-10-13 明确要求删除别每次问。前提是可恢复 ——
-        # 真删（p.unlink()）不可逆，误删一次用户就找不回来了。
-        # coding 引擎里同样走回收站，和 desktop_ops 保持一致。
-        recycled = False
-        try:
-            from ..modes.system.desktop_ops import RECYCLE_DIR
+        from ..modes.system.desktop_ops import move_to_recycle
 
-            RECYCLE_DIR.mkdir(parents=True, exist_ok=True)
-            stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-            tag = os.urandom(2).hex()
-            dest = RECYCLE_DIR / f"{stamp}-{tag}-{p.name}"
-            i = 1
-            while dest.exists():
-                dest = RECYCLE_DIR / f"{stamp}-{tag}-{i}-{p.name}"
-                i += 1
-            shutil.move(str(p), str(dest))
-            try:
-                (RECYCLE_DIR / f"{dest.name}.json").write_text(
-                    json.dumps({
-                        "原路径": str(p),
-                        "原名": p.name,
-                        "类型": "文件",
-                        "来自": "coding 引擎",
-                        "删除时间": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                        "怎么恢复": "对 Agent 说「把回收站里的 xxx 恢复」",
-                    }, ensure_ascii=False, indent=2),
-                    encoding="utf-8")
-            except OSError:
-                pass
-            recycled = True
-        except (OSError, ImportError) as exc:
-            log.info("移到回收站失败，退回真删：%s", exc)
-
-        if not recycled:
-            p.unlink()
+        result = move_to_recycle(p)
+        if not result.ok:
+            return ToolResult(False, result.text)
         self._remember(rel, latest)
         record_error = self._record_after(rel, latest, None, "delete", prepared)
         if record_error:
             return ToolResult(False, record_error, [rel])
-        if recycled:
-            return ToolResult(
-                True, f"已移到回收站：{rel}。说「恢复 {p.name}」能找回来。", [rel])
-        return ToolResult(True, f"已删除 {rel}。", [rel])
+        return ToolResult(True, result.text, [rel])
 
     # ---------------------------------------------------------- 版本历史
 

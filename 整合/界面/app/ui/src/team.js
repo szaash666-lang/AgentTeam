@@ -32,7 +32,7 @@ import { currentPart } from '../../../ds-bot/src/client/text.js'
 import { deepEqual } from '../../../ds-bot/src/client/sources.js'
 import { registry } from '../../../ds-bot/src/client/themes.js'
 import { activityTime, mergeActivityTime } from '../../../ds-bot/src/shared/conversation-order.js'
-import { openFeed } from './api.js'
+import { nativeKernel, openFeed, uploadChatFile } from './api.js'
 import { consumeInitialStatePrefetch } from './boot-prefetch.js'
 import { createDesktopAccountBridge, publishDesktopAccountState, subscribeDesktopAccountState } from './deepseek-account.js'
 
@@ -467,6 +467,10 @@ export function createTeam() {
 
   const actions = {
     ...baseActions,
+    ...(nativeKernel() ? {
+      stageFile: (name, data, mediaType, signal) => uploadChatFile(name, data, 'document', signal),
+      stageImage: (mediaType, data, name, signal) => uploadChatFile(name, data, 'image', signal),
+    } : {}),
     ...createStoreActions({ store }),
     ...nav.actions,
     ...updateCtrl.actions,
@@ -820,6 +824,11 @@ export function createTeam() {
       const isDir = path?.isDir === true || (/[\\/]$/.test(target) && target !== '/' && !/^[A-Za-z]:[\\/]$/.test(target))
       if (isDir) {
         actions.revealFolder({ path: target, sessionId: fileSessionId })
+        return
+      }
+      if (nativeKernel()) {
+        // The kernel validates the path and streams authorized files as attachments.
+        window.open('/api/file?' + new URLSearchParams({ path: target }), '_blank', 'noopener')
         return
       }
       const fileRoot = typeof path?.root === 'string' && path.root !== '' ? path.root : null

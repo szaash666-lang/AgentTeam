@@ -5,7 +5,7 @@ import { ensureLocale, installLocale } from '../../../ds-bot/src/client/i18n.js'
 import { installMotionRest } from '../../../ds-bot/src/client/motion-rest.js'
 import { createLocale, setAppLocaleService } from './locale.js'
 import { App } from './app.js'
-import { openSessionFollow } from './api.js'
+import { ensureBrowserUid, openSessionFollow } from './api.js'
 import { startInitialStatePrefetch } from './boot-prefetch.js'
 import { registerEngineSettingsPlugin } from './engine-settings-bridge.js'
 import { ChatErrorBoundary } from './error-boundary.js'
@@ -51,6 +51,7 @@ installLocale(appLocale, {
 // Start prefetching both the active locale pack and the initial team `state` (plus its
 // opening DM session stream) immediately at T=0 so network/chunk I/O overlaps with IPC,
 // plugin setup, and initial React mount.
+ensureBrowserUid()
 const guessedLang = appLocale.getLocale().active
 startInitialStatePrefetch(guessedLang, openSessionFollow)
 const guessedLocaleLoad = ensureLocale(guessedLang).catch((err) => {

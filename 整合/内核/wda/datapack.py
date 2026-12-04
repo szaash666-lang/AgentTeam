@@ -65,10 +65,11 @@ import hashlib
 import json
 import os
 import shutil
+import tempfile
 import time
 import zipfile
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from .logging_setup import get_logger
@@ -246,7 +247,7 @@ def _collect_records(data_dir: Path) -> list[tuple[str, Path, str]]:
         if not d.is_dir():
             continue
         for p in sorted(d.rglob("*")):
-            if not p.is_file():
+            if not p.is_file() or p.resolve() != p.absolute():
                 continue
             if p.suffix.lower() not in (".md", ".json", ".txt"):
                 continue
@@ -257,7 +258,7 @@ def _collect_records(data_dir: Path) -> list[tuple[str, Path, str]]:
     cfg_dir = data_dir.parent / "配置"
     for name, kind in (("人格.md", "人格"), ("persona.md", "人格")):
         p = cfg_dir / name
-        if p.is_file():
+        if p.is_file() and p.resolve() == p.absolute():
             out.append((f"配置/{name}", p, kind))
 
     return out
@@ -304,11 +305,9 @@ def _split_config(cfg_path: Path) -> tuple[str, dict[str, Any]]:
 
     try:
         raw = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
-    except Exception as exc:  # noqa: BLE001
-        # 配置文件坏了就是坏了 —— 说出来，别装作没事
-        raise ValueError(
-            f"配置文件读不了（{cfg_path.name}）：{exc}。"
-            f"请先修好配置里的 YAML 语法再打包。") from exc
+    except (yaml.YAMLError, OSError, UnicodeError):
+        # 解析器的异常含出错的原文，这一行可能就是密钥。
+        raise ValueError(f"配置文件读不了（{cfg_path.name}），请检查权限和 YAML 语法。") from None
 
     if raw is None:
         return "", {}
@@ -327,10 +326,11 @@ def _split_config(cfg_path: Path) -> tuple[str, dict[str, Any]]:
         if isinstance(val, dict):
             clean = {}
             for k, v in val.items():
-                if k in SECRET_FIELDS and v:
+                # MCP 凭据可以出现在参数、URL、请求头或任意名称的环境变量中。
+                if (k in SECRET_FIELDS or (key, k) == ("mcp", "servers")) and v:
                     secrets[f"{key}.{k}"] = v
                     # 公开部分保留键名但清空值 —— 让人知道配过，不泄露内容
-                    clean[k] = ""
+                    clean[k] = {} if (key, k) == ("mcp", "servers") else ""
                 else:
                     clean[k] = v
             public[key] = clean
@@ -629,12 +629,41 @@ def _safe_pack_dir(pack_id: str) -> Path | None:
     """
     if not pack_id or "/" in pack_id or "\\" in pack_id or ".." in pack_id:
         return None
-    d = PACK_ROOT / pack_id
-    try:
-        d.resolve().relative_to(PACK_ROOT.resolve())
-    except (ValueError, OSError):
+    if pack_id.endswith((".", " ")) or ":" in pack_id or PureWindowsPath(pack_id).is_reserved():
         return None
-    return d if d.is_dir() else None
+    try:
+        root = PACK_ROOT.resolve()
+        d = root / pack_id
+        if d.resolve() != d or d.parent != root:
+            return None
+        return d if d.is_dir() else None
+    except (ValueError, OSError, RuntimeError):
+        return None
+
+
+def _restore_path(root: Path, name: str) -> Path | None:
+    """只接受导出器生成的成员名，把工作区文件还原到原工作区。"""
+    parts = name.split("/")
+    if any(not part or part in (".", "..") or part.endswith((".", " "))
+           or "\\" in part or ":" in part or PureWindowsPath(part).is_reserved()
+           for part in parts):
+        raise ValueError("数据包包含不合法的文件名")
+    if name in ("说明.txt", "数据/空间清单.json"):
+        return None
+    if name in ("配置/配置（公开）.yaml", "配置/隐私（加密）.bin"):
+        target = root / "配置" / "配置.yaml"
+    elif name in ("配置/人格.md", "配置/persona.md"):
+        target = root / name
+    elif parts[0] == "工作区" and len(parts) >= 2:
+        target = root / "数据" / name
+    elif (len(parts) >= 3 and parts[0] == "数据" and parts[1] in ("任务", "记忆", "档案")
+          and Path(name).suffix.lower() in (".md", ".json", ".txt")):
+        target = root / name
+    else:
+        raise ValueError("数据包包含不受支持的条目")
+    if target.resolve() != target:
+        raise ValueError("数据包目标路径包含符号链接")
+    return target
 
 
 def apply_pack(pack_id: str, *, overwrite: bool = True) -> LoadResult:
@@ -651,7 +680,7 @@ def apply_pack(pack_id: str, *, overwrite: bool = True) -> LoadResult:
     if not pack_file.is_file():
         return LoadResult(False, message=f"包里没有 {PACK_NAME}")
 
-    root = _root()
+    root = _root().resolve()
     data_dir = root / "数据"
     cfg_dir = root / "配置"
     key = load_key(pack_dir)
@@ -660,26 +689,20 @@ def apply_pack(pack_id: str, *, overwrite: bool = True) -> LoadResult:
 
     # 解包前先备份现有记录 —— 用户一键切换，出了问题要能退回去
     backup = ""
-    if overwrite:
-        backup = _backup_records(data_dir)
-
     import yaml
 
     try:
         with zipfile.ZipFile(pack_file) as z:
-            for item in z.infolist():
-                if item.is_dir():
-                    continue
+            files = [item for item in z.infolist() if not item.is_dir()]
+            targets = {item.filename: _restore_path(root, item.filename) for item in files}
+            if overwrite:
+                backup = _backup_records(data_dir)
+            for item in files:
                 name = item.filename
-                # 二次防线：包内路径也不许跳出根目录
-                if ".." in Path(name).parts:
-                    warnings.append(f"跳过可疑路径：{name}")
-                    continue
-
                 if name == "说明.txt":
                     continue
 
-                if name.endswith("（加密）.bin"):
+                if name == "配置/隐私（加密）.bin":
                     if key is None:
                         warnings.append(
                             "没找到钥匙.key —— 隐私部分（API Key 等）没导入")
@@ -710,9 +733,15 @@ def apply_pack(pack_id: str, *, overwrite: bool = True) -> LoadResult:
                         size=item.file_size))
                     continue
 
-                target = root / name
+                target = targets[name]
                 target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(z.read(name))
+                fd, temp = tempfile.mkstemp(dir=target.parent)
+                try:
+                    with os.fdopen(fd, "wb") as destination, z.open(item) as source:
+                        shutil.copyfileobj(source, destination)
+                    os.replace(temp, target)
+                finally:
+                    Path(temp).unlink(missing_ok=True)
                 entries.append(PackEntry(
                     name=Path(name).name, path=name, kind=_kind_of(name),
                     size=item.file_size))
@@ -782,7 +811,7 @@ def _collect_workspace(data_dir: Path,
             continue
 
         # --- 第 3 道：只收普通文件
-        if resolved.is_symlink():
+        if resolved != disk:
             out.append((rel, resolved, "不打包快捷方式/符号链接"))
             continue
         if not resolved.is_file():
@@ -810,61 +839,84 @@ def _backup_records(data_dir: Path) -> str:
         return ""
 
 
+def _restore_mcp_servers(section: dict, servers: Any) -> None:
+    if not isinstance(servers, dict):
+        return
+    current = section.setdefault("servers", {})
+    if isinstance(current, dict):
+        for name, server in servers.items():
+            if isinstance(server, dict):
+                current.setdefault(name, {**server, "enabled": False})
+
+
 def _merge_secrets(cfg_dir: Path, secrets: dict[str, Any]) -> None:
     """把隐私字段合并进配置.yaml。"""
     import yaml
 
+    from .config import _atomic_write, _read_yaml_mapping
+
     cfg = cfg_dir / "配置.yaml"
-    raw = {}
-    if cfg.is_file():
-        try:
-            raw = yaml.safe_load(cfg.read_text(encoding="utf-8")) or {}
-        except Exception:  # noqa: BLE001
-            raw = {}
+    raw = _read_yaml_mapping(cfg)
     for dotted, val in secrets.items():
         if "." not in dotted:
             continue
         sec, key = dotted.split(".", 1)
+        if sec not in CONFIG_KEEP or (key not in SECRET_FIELDS and dotted != "mcp.servers"):
+            continue
         raw.setdefault(sec, {})
-        if isinstance(raw[sec], dict):
+        if not isinstance(raw[sec], dict):
+            continue
+        if dotted == "mcp.servers":
+            _restore_mcp_servers(raw[sec], val)
+        else:
             # **只填空值**：绝不覆盖已有配置。
             # 用户填的 Key 是当下的，包里的是旧的。
             if not raw[sec].get(key):
                 raw[sec][key] = val
     cfg.parent.mkdir(parents=True, exist_ok=True)
-    cfg.write_text(
-        yaml.safe_dump(raw, allow_unicode=True, sort_keys=False),
-        encoding="utf-8")
+    _atomic_write(cfg, yaml.safe_dump(raw, allow_unicode=True, sort_keys=False).encode("utf-8"))
 
 
 def _merge_public(cfg_dir: Path, pub: dict[str, Any]) -> None:
     """合并公开配置部分。"""
     import yaml
 
+    from .config import _atomic_write, _env_candidates, _normalize_provider, _read_yaml_mapping
+
     cfg = cfg_dir / "配置.yaml"
-    raw = {}
-    if cfg.is_file():
-        try:
-            raw = yaml.safe_load(cfg.read_text(encoding="utf-8")) or {}
-        except Exception:  # noqa: BLE001
-            raw = {}
+    raw = _read_yaml_mapping(cfg)
     for sec, val in pub.items():
+        if sec not in CONFIG_KEEP:
+            continue
         if not isinstance(val, dict):
-            raw[sec] = val
+            if sec == "trace_latency" and isinstance(val, bool):
+                raw[sec] = val
             continue
         cur = raw.get(sec)
         if not isinstance(cur, dict):
             cur = {}
+        if sec == "ai":
+            # 包里的服务地址不能接手本机已有的模型密钥。
+            active = os.environ.get("AI_PROVIDER") or cur.get("provider") or "deepseek"
+            incoming = os.environ.get("AI_PROVIDER") or val.get("provider") or active
+            has_key = cur.get("api_key") or any(
+                os.environ.get(name) for provider in (active, incoming)
+                for name in _env_candidates("api_key", _normalize_provider(str(provider)))
+            )
+            if has_key:
+                val = {k: v for k, v in val.items() if k not in ("provider", "base_url", "protocol")}
         for k, v in val.items():
             # 隐私字段永不被公开部分覆盖
             if k in SECRET_FIELDS:
                 continue
-            cur[k] = v
+            if (sec, k) == ("mcp", "servers"):
+                # 旧包将 server 放在公开配置里。
+                _restore_mcp_servers(cur, v)
+            else:
+                cur[k] = v
         raw[sec] = cur
     cfg.parent.mkdir(parents=True, exist_ok=True)
-    cfg.write_text(
-        yaml.safe_dump(raw, allow_unicode=True, sort_keys=False),
-        encoding="utf-8")
+    _atomic_write(cfg, yaml.safe_dump(raw, allow_unicode=True, sort_keys=False).encode("utf-8"))
 
 
 # ---------------------------------------------------------------- 切换
@@ -990,7 +1042,7 @@ def delete_pack(pack_id: str) -> tuple[bool, str]:
     pack_dir = _safe_pack_dir(pack_id)
     if pack_dir is None:
         return False, "数据包不存在"
-    if get_active() == pack_id:
+    if _safe_pack_dir(get_active()) == pack_dir:
         return False, "正在用的数据包不能删。先切到别的再删。"
     try:
         shutil.rmtree(pack_dir)
@@ -1035,7 +1087,9 @@ def reveal_secrets(pack_id: str) -> tuple[bool, str]:
     lines = []
     for k, v in data.items():
         s = str(v)
-        if len(s) > 12:
+        if k == "mcp.servers" or len(s) <= 12:
+            s = "已加密"
+        else:
             s = s[:6] + "…" + s[-4:]
         lines.append(f"{k}　{s}")
     return True, "\n".join(lines)

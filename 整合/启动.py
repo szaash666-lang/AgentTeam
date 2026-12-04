@@ -9,12 +9,11 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
-import webbrowser
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 KERNEL = ROOT / "内核"
-UI = ROOT / "界面" / "app" / "ui" / "dist" / "index.html"
+UI = ROOT / "界面" / "app" / "ui"
 LAUNCH = KERNEL / "启动.py"
 
 
@@ -22,17 +21,16 @@ def main() -> int:
     if not LAUNCH.is_file():
         print(f"Kernel launcher not found: {LAUNCH}")
         return 1
-    if not UI.is_file():
+    if not (UI / "dist" / "index.html").is_file() and not (UI / "kernel-shell.html").is_file():
         print(f"Interface build not found: {UI}")
         return 1
     env = os.environ.copy()
-    env["WDA_BOOTSTRAPPED"] = "1"
     env["WDA_SHELL"] = "ds-bot"
     env["WDA_SHELL_DIR"] = str(ROOT / "界面")
-    env["WDA_SHELL_DIST"] = str(UI.parent)
-    webbrowser.open("http://127.0.0.1:8848/")
+    env.setdefault("WDA_SHELL_DIST", str(UI / "dist"))
+    args = sys.argv[1:] or ["--open"]
     return subprocess.call(
-        [sys.executable, str(LAUNCH), "--server", "--no-desktop-launcher"],
+        [sys.executable, str(LAUNCH), "--no-desktop-launcher", *args],
         cwd=str(KERNEL),
         env=env,
     )

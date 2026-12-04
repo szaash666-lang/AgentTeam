@@ -103,6 +103,7 @@ RUNTIME_DIR = _default_runtime_dir()
 #: 「懒连接：不在启动时全连」是同一个决定，之前只在启动侧落实了。
 MANIFEST_PATH = ROOT_DIR / "数据" / "mcp-manifest.json"
 MANIFEST_VERSION = 1
+_MANIFEST_LOCK = threading.Lock()
 
 #: 配置里可用的占位符。写绝对路径 = 换机器就废，写占位符才跟着项目走。
 PLACEHOLDERS = {
@@ -390,13 +391,6 @@ class _ServerHost:
         self._thread = threading.Thread(
             target=self._serve, name=f"mcp-{cfg.name}", daemon=True)
         self._thread.start()
-        # npx 冷启动实测要 10~20 秒（它要先解析包），
-        # 所以这里等的是「握手完成」而不是「线程起来」。
-        if not self._ready.wait(timeout=HANDSHAKE_TIMEOUT):
-            # 还没好也别急着放弃：线程可能在超时后才连上，
-            # 后续 request() 会再检查一次。
-            log.debug("MCP %s 启动超过 %ds，继续等",
-                      cfg.name, HANDSHAKE_TIMEOUT)
 
     @property
     def alive(self) -> bool:
@@ -406,8 +400,9 @@ class _ServerHost:
         """子进程最后的 stderr。读不出来就返回空串 —— 不能因为日志读失败再崩一次。"""
         try:
             self._errfile.flush()
-            self._errfile.seek(0)
-            text = self._errfile.read().decode("utf-8", "replace")
+            size = self._errfile.seek(0, os.SEEK_END)
+            self._errfile.seek(max(0, size - 4096))
+            text = self._errfile.read(4096).decode("utf-8", "replace")
         except Exception:  # noqa: BLE001
             return ""
         lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
@@ -483,7 +478,7 @@ class _ServerHost:
         params = StdioServerParameters(
             command=self.cfg.command,
             args=self.cfg.args,
-            env={**os.environ, **self.cfg.env} if self.cfg.env else None,
+            env=self.cfg.env or None,
             cwd=cwd,
         )
         # 这两个 async with 覆盖本线程的全部生命周期：
@@ -538,7 +533,7 @@ class _ServerHost:
                                + (f"：{reason}" if reason else ""))
         # session 还没就绪就再等等 —— npx 冷启动可能比构造线程慢
         if self.session is None:
-            self._ready.wait(timeout=timeout)
+            self._ready.wait(timeout=min(timeout, HANDSHAKE_TIMEOUT))
         session = self.session
         if session is None:
             raise RuntimeError(self.error or f"{self.cfg.name} 还没握手完成")
@@ -635,22 +630,23 @@ def _write_manifest_entry(name: str, fingerprint: str,
 
     失败只影响「下次能不能免起进程」，不影响本次结果，所以降级不报错。
     """
-    data = _read_manifest()
-    data[name] = {
-        "fingerprint": fingerprint,
-        "updated_at": time.time(),
-        "tools": [{"name": t.name, "description": t.description,
-                   "schema": t.schema} for t in tools],
-    }
-    payload = {"version": MANIFEST_VERSION, "servers": data}
-    try:
-        MANIFEST_PATH.parent.mkdir(parents=True, exist_ok=True)
-        tmp = MANIFEST_PATH.with_name(MANIFEST_PATH.name + ".tmp")
-        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2),
-                       encoding="utf-8")
-        os.replace(tmp, MANIFEST_PATH)
-    except Exception as exc:  # noqa: BLE001
-        log.info("MCP 清单缓存写盘失败（下次仍会现连）：%s", exc)
+    with _MANIFEST_LOCK:
+        data = _read_manifest()
+        data[name] = {
+            "fingerprint": fingerprint,
+            "updated_at": time.time(),
+            "tools": [{"name": t.name, "description": t.description,
+                       "schema": t.schema} for t in tools],
+        }
+        payload = {"version": MANIFEST_VERSION, "servers": data}
+        try:
+            MANIFEST_PATH.parent.mkdir(parents=True, exist_ok=True)
+            tmp = MANIFEST_PATH.with_name(MANIFEST_PATH.name + ".tmp")
+            tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2),
+                           encoding="utf-8")
+            os.replace(tmp, MANIFEST_PATH)
+        except Exception as exc:  # noqa: BLE001
+            log.info("MCP 清单缓存写盘失败（下次仍会现连）：%s", exc)
 
 
 class MCPManager:
@@ -665,6 +661,8 @@ class MCPManager:
         self._tools_fp: dict[str, str] = {}
         #: server 名 -> 宿主线程（见 _ServerHost 的文档，why 独立线程）
         self._hosts: dict[str, _ServerHost] = {}
+        self._hosts_lock = threading.Lock()
+        self._config_lock = threading.RLock()
         #: 本进程内已经试过且没列出工具的 server -> 错误说明。
         #: >> 为什么要有它 <<
         #: 清单缓存没命中时要现连一次；连不上如果每轮都再试，
@@ -677,32 +675,31 @@ class MCPManager:
 
     def load_config(self) -> list[MCPServerConfig]:
         """从配置读 server 列表。读不到就当没有（不能因此启动失败）。"""
-        self._servers.clear()
-        self._loaded = True
+        configured: dict[str, MCPServerConfig] = {}
         try:
             from .config import get_config
 
-            raw = getattr(get_config(), "mcp", None)
-            servers = getattr(raw, "servers", None) if raw is not None else None
-            if not servers:
-                return []
-            for name, item in servers.items():
-                if isinstance(item, dict):
+            for name, item in get_config().mcp.servers.items():
+                if not isinstance(item, dict):
+                    continue
+                try:
                     cfg = MCPServerConfig.from_dict(str(name), item)
-                    # 这里**收全部**，不只收 enabled 的。
-                    # 以前只收 enabled，代价是：面板里一点「关闭」，
-                    # 这个 server 就从清单里消失，用户再也点不回来 ——
-                    # 开关变成了单向门。运行时要不要真的连，是active() 的事。
-                    if cfg.command or cfg.url:
-                        self._servers[cfg.name] = cfg
-            return list(self._servers.values())
+                except (TypeError, ValueError, AttributeError):
+                    log.warning("忽略格式无效的 MCP server 配置：%s", name)
+                    continue
+                if cfg.command or cfg.url:
+                    configured[cfg.name] = cfg
         except Exception as exc:  # noqa: BLE001
             log.warning("读 MCP 配置失败（不影响使用）：%s", exc)
-            return []
+        self._servers = configured
+        self._loaded = True
+        return list(configured.values())
 
     def _ensure_loaded(self) -> None:
         if not self._loaded:
-            self.load_config()
+            with self._config_lock:
+                if not self._loaded:
+                    self.load_config()
 
     def configured(self) -> list[MCPServerConfig]:
         """全部已配置的 server，**含关闭的** —— 面板要用它显示清单。"""
@@ -789,18 +786,15 @@ class MCPManager:
 
     def _host_for(self, name: str) -> _ServerHost:
         """拿到（或起）某 server 的宿主线程。起线程是同步的，但很短。"""
-        h = self._hosts.get(name)
-        if h is not None and h.alive:
-            return h
-        if h is not None:
-            # 上一次死了，重开一个
-            try:
-                h.stop()
-            except Exception:  # noqa: BLE001
-                pass
-        h = _ServerHost(self._servers[name])
-        self._hosts[name] = h
-        return h
+        with self._hosts_lock:
+            cfg = self._servers.get(name)
+            if cfg is None or not cfg.enabled:
+                raise RuntimeError(f"MCP server 已关闭：{name}")
+            host = self._hosts.get(name)
+            if host is None or not host.alive:
+                host = _ServerHost(cfg)
+                self._hosts[name] = host
+            return host
 
     async def _ask(self, name: str, op: str, timeout: float, *extra):
         """在 server 自己的线程里执行操作，主循环这边 await 结果。
@@ -822,7 +816,8 @@ class MCPManager:
         不响应、WS 一帧不发、界面卡在「正在思考」—— 看起来像 Agent 死了，
         实际是主循环在等一个不肯退的线程。异步上下文一律用 `_drop_async`。
         """
-        h = self._hosts.pop(name, None)
+        with self._hosts_lock:
+            h = self._hosts.pop(name, None)
         self._tools.pop(name, None)
         self._tools_fp.pop(name, None)
         if h is not None:
@@ -830,7 +825,8 @@ class MCPManager:
 
     async def _drop_async(self, name: str) -> None:
         """`_drop` 的异步版：摘引用在循环上做，停线程丢给线程池。"""
-        h = self._hosts.pop(name, None)
+        with self._hosts_lock:
+            h = self._hosts.pop(name, None)
         self._tools.pop(name, None)
         self._tools_fp.pop(name, None)
         if h is None:
@@ -838,8 +834,6 @@ class MCPManager:
         try:
             await asyncio.to_thread(h.stop)
         except Exception as exc:  # noqa: BLE001
-            # 停不干净只是留一个孤儿子进程，atexit 那一道兜底会收；
-            # 不能因此让调用方（往往是超时处理）再炸一次。
             log.info("停 MCP %s 没停干净：%s", name, exc)
 
     def reload_changed(self) -> None:
@@ -858,9 +852,9 @@ class MCPManager:
         等于把 bug 原样写了一遍（自测当场抓住）。host 是按它创建
         时的 cfg 起的进程，比较对象就应该是它。
         """
-        self.load_config()          # 重新读盘，填充 self._servers
-        for name in list(self._hosts):
-            h = self._hosts[name]
+        self.load_config()
+        self._catalog_failed.clear()
+        for name, h in list(self._hosts.items()):
             cfg = self._servers.get(name)
             if cfg is None or not cfg.enabled or cfg != h.cfg:
                 self._drop(name)
@@ -875,15 +869,7 @@ class MCPManager:
         配置一变，本进程的「连不上」记录同时清掉：用户换的往往就是
         那条让 server 连不上的配置。
         """
-        self.load_config()
-        self._catalog_failed.clear()
-        for name in list(self._hosts):
-            h = self._hosts[name]
-            cfg = self._servers.get(name)
-            if cfg is None or not cfg.enabled or cfg != h.cfg:
-                await self._drop_async(name)
-        self._tools = {k: v for k, v in self._tools.items() if k in self._servers}
-        self._tools_fp = {k: v for k, v in self._tools_fp.items() if k in self._servers}
+        await asyncio.to_thread(self.reload_changed)
 
     async def close(self) -> None:
         """关掉所有 server。子进程和宿主线程一起收。
@@ -904,9 +890,11 @@ class MCPManager:
 
     async def discover(self, name: str) -> tuple[list[MCPTool], str]:
         """连上某个 server 并列出它的工具。返回 ``(工具, 错误说明)``。"""
-        if name not in self._servers:
+        self._ensure_loaded()
+        cfg = self._servers.get(name)
+        if cfg is None:
             return [], f"没有名为「{name}」的 MCP server"
-        if not self._servers[name].enabled:
+        if not cfg.enabled:
             # 关掉的要能看见但不能连 —— 否则「关闭」只是个装饰。
             return [], f"「{name}」已关闭，先在面板里打开它"
 
@@ -930,8 +918,10 @@ class MCPManager:
             )
             for t in (resp or [])
         ]
+        if self._servers.get(name) != cfg:
+            return [], f"MCP 连接「{name}」的配置已更改，请重新检查"
         self._tools[name] = tools
-        self._tools_fp[name] = _config_fingerprint(self._servers[name])
+        self._tools_fp[name] = _config_fingerprint(cfg)
         # 清单落盘：下一次不用为了「模型得知道有哪些工具」再起一次进程。
         await asyncio.to_thread(_write_manifest_entry, name,
                                 self._tools_fp[name], tools)
@@ -964,15 +954,21 @@ class MCPManager:
         启动时全连会拖慢双击；要用到时按 server 名现连。"""
         self._ensure_loaded()
         out: list[MCPTool] = []
-        for lst in self._tools.values():
-            out.extend(lst)
+        for cfg in self.active():
+            if self._tools_fp.get(cfg.name) == _config_fingerprint(cfg):
+                out.extend(self._tools.get(cfg.name, []))
         return out
 
     async def tools_of(self, server: str) -> list[MCPTool]:
         """某个 server 的工具；没连过就先连。"""
-        if server not in self._tools:
-            await self.discover(server)
-        return self._tools.get(server, [])
+        self._ensure_loaded()
+        cfg = self._servers.get(server)
+        if cfg is None or not cfg.enabled:
+            return []
+        if self._tools_fp.get(server) == _config_fingerprint(cfg):
+            return self._tools.get(server, [])
+        tools, _ = await self.discover(server)
+        return tools
 
     # -------------------------------------------------------------- 调用
 
@@ -987,6 +983,7 @@ class MCPManager:
             return False, f"不是 MCP 工具：{qualified}"
         server, tool = parts[1], parts[2]
 
+        self._ensure_loaded()
         if server not in self._servers:
             return False, f"没有名为「{server}」的 MCP server"
         if not self._servers[server].enabled:
@@ -1098,32 +1095,11 @@ _MANAGER: MCPManager | None = None
 _ATEXIT_REGISTERED = False
 
 
-def _kill_strays() -> None:
-    """退出兜底：MCP server 是本机子进程，父进程没了它们还活着就是孤儿。
-
-    SDK 不外露子进程句柄，所以只能按进程树去找（见模块文档里为什么不用优雅关闭）。
-    """
-    global _MANAGER
-    if _MANAGER is None or not _MANAGER._hosts:
-        return
-    try:
-        import psutil
-    except ImportError:
-        return
-    me = psutil.Process()
-    try:
-        kids = me.children(recursive=True)
-    except psutil.Error:
-        kids = []
-    killed = 0
-    for p in kids:
-        try:
-            p.kill()
-            killed += 1
-        except psutil.Error:
-            continue
-    if killed:
-        log.debug("退出时收掉 %d 个 MCP 子进程", killed)
+def _stop_hosts() -> None:
+    """退出时只关闭本管理器创建的传输会话。"""
+    if _MANAGER is not None:
+        for host in list(_MANAGER._hosts.values()):
+            host.stop()
 
 
 def get_manager() -> MCPManager:
@@ -1131,7 +1107,7 @@ def get_manager() -> MCPManager:
     if _MANAGER is None:
         _MANAGER = MCPManager()
         if not _ATEXIT_REGISTERED:
-            atexit.register(_kill_strays)
+            atexit.register(_stop_hosts)
             _ATEXIT_REGISTERED = True
     return _MANAGER
 
@@ -1152,54 +1128,21 @@ def reset_manager(disable: str | None = None) -> MCPManager:
     所以不能在这里 await —— 调用方在请求处理里；
     diff 与停线程都不需要事件循环。
     """
-    global _MANAGER
-    mgr = _MANAGER
-    if mgr is None:
-        return get_manager()
-    if disable:
-        try:
-            mgr._drop(disable)
-        except Exception as exc:  # noqa: BLE001
-            # 清理失败不该让开关失败 —— 开关写的是配置，不是子进程
-            log.debug("停 MCP 子进程 %s 失败（不影响开关结果）：%s", disable, exc)
+    from .pluginstore import invalidate_plugins
+
+    mgr = get_manager()
     try:
-        mgr.reload_changed()
-    except Exception as exc:  # noqa: BLE001
-        # 重载失败时退回老语义：整个重建（至少保证配置生效）。
-        # close() 是 async 的不能在这里 await —— 老实现本来就会留下
-        # 孤儿子进程，这是降级路径，不是主路径。
-        log.warning("MCP 增量重载失败，退回整体重建：%s", exc)
-        _MANAGER = None
-        return get_manager()
+        # 请求执行次序与配置提交次序可能不同。以最新落盘配置决定停哪台。
+        with mgr._config_lock:
+            mgr.reload_changed()
+    finally:
+        invalidate_plugins()
     return mgr
 
 
 async def reset_manager_async(disable: str | None = None) -> MCPManager:
-    """`reset_manager` 的异步版 —— **请求处理里用这个**。
-
-    >> 为什么要单独一条 <<
-    同步版里的 `_drop`/`reload_changed` 都要 join 宿主线程（每个最长 11 秒）。
-    它们在 `/api/mcp/toggle`、`/api/mcp/install` 的 await 链上被直接调用，
-    于是「用户点一下 MCP 开关 → 整个控制台僵十几秒 → 看起来像卡死」。
-    异步版把停线程丢进线程池，主循环继续发帧、继续响应。
-    """
-    global _MANAGER
-    mgr = _MANAGER
-    if mgr is None:
-        return get_manager()
-    if disable:
-        try:
-            await mgr._drop_async(disable)
-        except Exception as exc:  # noqa: BLE001
-            # 清理失败不该让开关失败 —— 开关写的是配置，不是子进程
-            log.debug("停 MCP 子进程 %s 失败（不影响开关结果）：%s", disable, exc)
-    try:
-        await mgr.reload_changed_async()
-    except Exception as exc:  # noqa: BLE001
-        log.warning("MCP 增量重载失败，退回整体重建：%s", exc)
-        _MANAGER = None
-        return get_manager()
-    return mgr
+    """重载时将传输会话的关闭等待放在线程池里。"""
+    return await asyncio.to_thread(reset_manager, disable)
 
 
 #: 常见 MCP server 的预置。**这是「点一下就装上」的清单。**
@@ -1241,12 +1184,15 @@ PRESETS: tuple[dict[str, Any], ...] = (
         "name": "SQLite",
         "label": "SQLite",
         "why": "直接查本地数据库",
-        "package": "@modelcontextprotocol/server-sqlite",
+        "runtime": "uvx",
+        "package": "mcp-server-sqlite",
+        "args": ["--db-path", "${ROOT}/数据/mcp.sqlite"],
     },
     {
         "name": "抓取网页",
         "label": "网页抓取",
         "why": "把网页转成 Markdown 交给 Agent 读",
+        "runtime": "uvx",
         "package": "mcp-server-fetch",
     },
     {
@@ -1405,6 +1351,16 @@ def preset_availability(preset: dict[str, Any],
                     "remedy": _FIX["mcp_package"], "also": ""}
         return {"runtime": runtime, "installable": True, "blocker": "", "remedy": "",
                 "also": "不依赖 Node、不联网下载，装完点上面的自测真连一次"}
+    if not env.get("mcp_package"):
+        return {"runtime": runtime, "installable": False,
+                "blocker": "内核缺少连接 MCP 所需的 Python 包 mcp",
+                "remedy": _FIX["mcp_package"], "also": ""}
+    if runtime == "uvx":
+        if not env.get("uvx"):
+            return {"runtime": runtime, "installable": False, "blocker": "本机找不到 uvx",
+                    "remedy": _FIX["uvx"], "also": ""}
+        return {"runtime": runtime, "installable": True, "blocker": "", "remedy": "",
+                "also": "第一次使用时需要联网下载 Python 包"}
     if not env.get("npx"):
         return {"runtime": runtime, "installable": False,
                 "blocker": "本机没有 Node.js（找不到 npx），而这是一个 npm 包",
@@ -1451,8 +1407,9 @@ def install_preset(name: str, *, api_key: str = "") -> tuple[bool, str]:
         }
     else:
         entry = {
-            "command": _npx_path(),
-            "args": ["-y", preset["package"], *[str(a) for a in preset.get("args", [])]],
+            "command": find_launcher("uvx") if avail["runtime"] == "uvx" else _npx_path(),
+            "args": (["-y"] if avail["runtime"] == "npx" else [])
+                    + [preset["package"], *preset.get("args", [])],
             "enabled": True,
         }
     if env:

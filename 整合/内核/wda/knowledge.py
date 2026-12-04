@@ -11,8 +11,8 @@ import hashlib
 import html
 import json
 import math
-import os
 import re
+import threading
 import time
 import uuid
 import zipfile
@@ -23,6 +23,7 @@ from xml.etree import ElementTree
 
 from .contracts import SCHEMA_VERSION, atomic_write_json, make_record, read_json
 from .logging_setup import get_logger
+from .space_files import publish_document, space_file, space_files
 
 log = get_logger("knowledge")
 
@@ -43,18 +44,11 @@ _WORD_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{1,}")
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 _SENTENCE_RE = re.compile(r"[^。！？!?；;\n]*(?:[。！？!?；;\n]+|$)")
 _VECTOR_DIM = 256
+_refresh_locks: dict[Path, threading.Lock] = {}
 
 
 def index_path(space_dir: Path) -> Path:
     return Path(space_dir) / INDEX_DIRNAME / INDEX_NAME
-
-
-def _inside(root: Path, candidate: Path) -> bool:
-    try:
-        candidate.resolve().relative_to(root.resolve())
-        return True
-    except ValueError:
-        return False
 
 
 def _hash(path: Path) -> str:
@@ -191,23 +185,6 @@ def _chunks(text: str) -> list[dict[str, Any]]:
     return out
 
 
-def _files(root: Path) -> list[Path]:
-    out: list[Path] = []
-    try:
-        candidates = root.rglob("*")
-    except OSError:
-        return out
-    for path in candidates:
-        if not path.is_file() or INDEX_DIRNAME in path.relative_to(root).parts:
-            continue
-        try:
-            if _inside(root, path) and not path.name.startswith("."):
-                out.append(path)
-        except (OSError, ValueError):
-            continue
-    return sorted(out, key=lambda item: str(item).lower())
-
-
 class KnowledgeIndex:
     def __init__(self, space_id: str, space_dir: Path) -> None:
         self.space_id = str(space_id or "")
@@ -227,11 +204,15 @@ class KnowledgeIndex:
         return raw
 
     def refresh(self) -> dict[str, Any]:
+        with _refresh_locks.setdefault(self.root, threading.Lock()):
+            return self._refresh()
+
+    def _refresh(self) -> dict[str, Any]:
         old = self._base()
         old_files = old.get("files") if isinstance(old.get("files"), dict) else {}
         current: dict[str, Any] = {}
         added = changed = unchanged = 0
-        for path in _files(self.root):
+        for path in sorted(space_files(self.root)):
             try:
                 stat = path.stat()
                 rel = str(path.relative_to(self.root)).replace("\\", "/")
@@ -305,7 +286,7 @@ class KnowledgeIndex:
         query_vector = _embed(query)
         rows: list[dict[str, Any]] = []
         for rel, item in (data.get("files") or {}).items():
-            if not isinstance(item, dict):
+            if not isinstance(item, dict) or space_file(self.root, rel) is None:
                 continue
             for chunk in item.get("chunks") or []:
                 if not isinstance(chunk, dict):
@@ -335,6 +316,8 @@ class KnowledgeIndex:
 
     def file_record(self, rel: str) -> dict[str, Any] | None:
         rel = str(rel or "").replace("\\", "/").strip().lstrip("/")
+        if space_file(self.root, rel) is None:
+            return None
         return (self._base().get("files") or {}).get(rel)
 
 
@@ -412,16 +395,12 @@ def memory_document(uid: str, sources: dict[str, Any]) -> tuple[dict[str, int], 
 def write_memory_document(space_dir: Path, content: str) -> Path:
     directory = Path(space_dir)
     directory.mkdir(parents=True, exist_ok=True)
-    base = directory / "AgentTeam-记忆知识库.md"
-    target = base
-    index = 1
-    while target.exists():
-        target = directory / f"AgentTeam-记忆知识库-{index}.md"
-        index += 1
-    temporary = directory / f".{target.name}.{uuid.uuid4().hex}.tmp"
-    temporary.write_text(content, encoding="utf-8")
-    os.replace(temporary, target)
-    return target
+    temporary = directory / f".{uuid.uuid4().hex}.tmp"
+    try:
+        temporary.write_text(content, encoding="utf-8")
+        return publish_document(temporary, "AgentTeam-记忆知识库.md")
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 __all__ = ["KnowledgeIndex", "get_index", "index_path", "memory_document", "write_memory_document"]

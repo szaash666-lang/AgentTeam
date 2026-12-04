@@ -12,7 +12,7 @@ package main
 import (
 	"bufio"
 	"encoding/json"
-	"fmt"
+
 	"os"
 
 	"agentteam/core/internal/csvsum"
@@ -87,8 +87,7 @@ func main() {
 func writeJSON(out *bufio.Writer, value response) {
 	body, err := json.Marshal(value)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "序列化失败：", err)
-		return
+		body, _ = json.Marshal(response{ID: value.ID, OK: false, Error: "无法编码计算结果：" + err.Error()})
 	}
 	out.Write(body)
 	out.WriteByte('\n')

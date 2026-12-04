@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -150,7 +151,12 @@ check("插件清单非空", st["total"] > 0)
 check("含三个内置能力（代码/聊天/办公）",
       all(f"builtin.{m}" in {p.id for p in ps.list()}
           for m in ("coding", "chat", "office")))
-check("MCP 被并进来了", any(p.kind.value == "mcp" for p in ps.list()))
+from wda.mcp import MCPServerConfig, get_manager  # noqa: E402
+
+with patch.object(get_manager(), "configured", return_value=[MCPServerConfig(name="测试连接器", enabled=False)]):
+    item = get_plugins(reload=True).get("mcp.测试连接器")
+    check("关闭的 MCP 仍在清单", item is not None and item.kind.value == "mcp" and not item.on)
+ps = get_plugins(reload=True)
 check("技能被并进来了（全部，含内置）",
       len([p for p in ps.list() if p.id.startswith("skill.")]) == sk.count(),
       f"技能 {sk.count()} 个，插件清单里只并进来 "
@@ -172,8 +178,15 @@ ok_skill, why_skill = ps.set_enabled("skill.周报生成", False)
 check("内置技能可以关（builtin 不等于不可卸载）", ok_skill, why_skill)
 check("关的状态存住了",
       ps.get("skill.周报生成") is not None and not ps.get("skill.周报生成").on)
+weekly = sk.get("周报生成")
+if weekly:
+    check("已关闭技能不再匹配触发词", weekly not in sk.match("写周报"))
+    check("已关闭技能不再注入档案或提示词", weekly not in sk.auto_load([weekly.id])
+          and not sk.render_prompt("写周报", extra_ids=[weekly.id]))
+    check("已关闭技能拒绝直接执行", "已关闭" in sk.run(weekly, {}))
 # 恢复
 ps.set_enabled("skill.周报生成", True)
+check("重新开启后可按触发词匹配", weekly in sk.match("写周报"))
 check("能再开回来（别做成删除按钮）",
       bool(ps.get("skill.周报生成") and ps.get("skill.周报生成").on))
 
@@ -209,16 +222,16 @@ if priv.is_file():
           "skillsearch" in txt and "mcp.py" in txt,
           "只列一处 = 说漏了 = 让人以为说全了")
 
-    # 文档里列的目录必须真实存在（反过来：存在的目录应被文档覆盖）
+    # 按需创建的回收站也应在文档中指向实现使用的目录。
     import re as _re
+    from wda.config import (INBOX_DIR, LOG_DIR, MEMORY_DIR, OUTBOX_DIR,
+                            PROFILE_DIR, SPACES_DIR, TASKS_DIR, WORKSPACE_DIR)
+    from wda.modes.system.desktop_ops import RECYCLE_DIR
 
     listed = set(_re.findall(r"`([\u4e00-\u9fff]+)/?`", txt))
-    data_dir = ROOT / "数据"
-    real = {d.name for d in data_dir.iterdir() if d.is_dir()}
-    missing = {d for d in listed if d in
-               {"工作区", "收件箱", "回传区", "回收站", "日志", "档案",
-                "记忆", "任务", "空间"} and d not in real}
-    check("文档里提到的数据目录都真实存在", not missing, str(missing))
+    documented_dirs = (INBOX_DIR, LOG_DIR, MEMORY_DIR, OUTBOX_DIR, PROFILE_DIR,
+                       SPACES_DIR, TASKS_DIR, WORKSPACE_DIR, RECYCLE_DIR)
+    check("隐私文档覆盖实现使用的目录", all(path.name in listed for path in documented_dirs))
     # 依赖清单以仓库里真实存在的文件为准。原版只读「依赖.txt」，
     # 那份文档没跟源码一起交付时这条测试直接抛 FileNotFoundError ——
     # 不是「有音频库」，而是「测试自己崩了」，等于白测。
@@ -226,8 +239,9 @@ if priv.is_file():
                              ROOT / "requirements-windows-build.txt") if p.is_file()]
     dep_text = "\n".join(p.read_text(encoding="utf-8", errors="replace") for p in dep_files)
     check("依赖清单可读（至少一份真实存在）", bool(dep_files), str([str(p) for p in dep_files]))
-    check("没有麦克风/录音这类功能（依赖清单里不该出现录音库）",
-          not any(x in dep_text.lower() for x in ("sounddevice", "pyaudio", "pyrec")))
+    packages = {match.group(1).lower() for line in dep_text.splitlines()
+                if (match := _re.match(r"^\s*([a-zA-Z0-9_.-]+)", line))}
+    check("没有麦克风/录音依赖", not (packages & {"sounddevice", "pyaudio", "pyrec"}))
 
 # ======================================================================
 section("8. 偏好写入：成功和失败都要返回")
@@ -795,12 +809,17 @@ check("_first 缺参数时给默认值",
 check("_first 遇到单值（非 list）也能用",
       _first({"uid": "abc"}, "uid", "me") == "abc")
 
-# >> 空列表的两种原因要能分辨<<
-# 「进程里一个会话都没有」vs「我查错了键」——
-# 症状一样，要修的地方完全不同。所以接口必须把现有键打出来。
-check("接口在查不到时会把现有键打出来（分辨两种空）",
-      "现有键是" in _ws2)
-
+# 用临时持久层重建管理器，直接验证客户端 uid 查回的会话。
+import tempfile
+from wda.session import SessionManager
+with tempfile.TemporaryDirectory() as session_dir, patch("wda.session._persist_dir", return_value=Path(session_dir)):
+    manager = SessionManager()
+    expected = manager.create(_good_take, title="本浏览器会话")
+    manager.create("另一个用户", title="其他会话")
+    persisted = SessionManager()
+    check("列表按实际 uid 返回已保存会话，未知 uid 返回空列表",
+          [row.session_id for row in persisted.list_for(_good_take)] == [expected.session_id]
+          and not persisted.list_for("未注册的浏览器"))
 
 # ======================================================================
 section("16. 用户说的话不该因为后续失败而丢")

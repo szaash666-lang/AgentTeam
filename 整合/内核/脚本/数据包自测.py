@@ -276,7 +276,7 @@ if inactive:
 
 # ===========================================================================
 print("\n---- 5. 路径穿越防护 ----")
-for bad in ("../../etc", "..\\..\\windows", "a/b", "", "x/../../y"):
+for bad in (".", "../../etc", "..\\..\\windows", "a/b", "", "x/../../y"):
     check(f"拒绝可疑 id：{bad!r}", D._safe_pack_dir(bad) is None)
 
 # ===========================================================================
@@ -305,6 +305,27 @@ D.apply_pack(first)
 after = cfg.read_text(encoding="utf-8")
 check("导入包不会覆盖用户现有的 API Key",
       "sk-USER-CURRENT-KEY" in after, after[:200])
+
+# 带自定义变量名的 MCP 凭据和工作区文件需要经过完整的迁移流程。
+import yaml
+
+cfg.write_text(yaml.safe_dump({"mcp": {"servers": {"fixture": {
+    "env": {"CUSTOM_LOGIN": "fixture-credential"}, "enabled": True,
+}}}}), encoding="utf-8")
+report = fake / "数据" / "工作区" / "report.txt"
+report.write_text("workspace fixture", encoding="utf-8")
+moved = D.create_pack(include_workspace=["report.txt"])
+check("含 MCP 配置的数据包已生成", moved.ok, moved.message)
+with zipfile.ZipFile(D.PACK_ROOT / moved.pack_id / D.PACK_NAME) as archive:
+    check("公开配置不含 MCP 凭据", b"fixture-credential" not in archive.read("配置/配置（公开）.yaml"))
+cfg.unlink()
+report.unlink()
+restored = D.apply_pack(moved.pack_id)
+check("数据包恢复成功", restored.ok, restored.message)
+server = yaml.safe_load(cfg.read_text(encoding="utf-8"))["mcp"]["servers"]["fixture"]
+check("加密的 MCP 配置可还原并等待用户启用",
+      server["env"]["CUSTOM_LOGIN"] == "fixture-credential" and server["enabled"] is False)
+check("还原的工作区文件出现在原工作区", report.read_text(encoding="utf-8") == "workspace fixture")
 
 cleanup()
 
