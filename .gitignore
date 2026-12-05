@@ -1,8 +1,9 @@
 __pycache__/
 *.py[cod]
-AgentTeam/配置/配置.yaml
-AgentTeam/数据/内容出海/
-# 单独检出的 DS-Bot 界面，含自己的 .git 和构建依赖，不进这个仓库。
+# Local originals. The published branch only tracks 整合/.
+AgentTeam/
 DS-Bot/
-# 离线安装包超过 GitHub 单文件限制，留在本机。
+宣发资料/
+文档/
+打开界面.py
 _agentteam/*.rar
