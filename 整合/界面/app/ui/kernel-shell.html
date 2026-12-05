@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AgentTeam · DS Bot</title>
+<style>
+  :root {
+    --bt-main: #fcfcfc;
+    --bt-sidebar: #f3f4f6;
+    --bt-card: #ffffff;
+    --bt-ink: #141414;
+    --bt-accent: #4d6bfe;
+    --bt-user: #4d6bfe;
+    --bt-user-ink: #ffffff;
+    --bt-bubble: #f4f4f5;
+    --bt-line: rgba(20, 20, 20, .08);
+    --bt-muted: rgba(20, 20, 20, .58);
+    color-scheme: light;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    font: 15px/1.5 "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    color: var(--bt-ink);
+    background: var(--bt-main);
+  }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  .shell { display: grid; grid-template-columns: 280px 1fr; height: 100vh; }
+  .side {
+    background: var(--bt-sidebar);
+    border-right: 1px solid var(--bt-line);
+    padding: 18px 12px 12px;
+    overflow: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .brand { display: flex; flex-direction: column; padding: 4px 8px 12px; }
+  .brand strong { font-size: 18px; letter-spacing: -.03em; }
+  .brand span, .label, .hint, .meta, .empty { color: var(--bt-muted); }
+  .label { margin: 14px 8px 4px; font-size: 12px; }
+  .hint, .meta, .empty { font-size: 13px; }
+  .nav, .tabs button, .themes button, .ghost, .form button, .spread button, .composer button {
+    border: 0;
+    background: transparent;
+    border-radius: 12px;
+    text-align: left;
+  }
+  .nav {
+    display: grid;
+    grid-template-columns: 28px 1fr;
+    grid-template-rows: auto auto;
+    column-gap: 8px;
+    padding: 8px;
+    width: 100%;
+  }
+  .nav i {
+    grid-row: span 2;
+    width: 28px; height: 28px; border-radius: 9px;
+    display: grid; place-items: center;
+    background: var(--bt-card);
+    color: var(--bt-accent);
+    font-style: normal; font-weight: 650;
+  }
+  .nav em { grid-column: 2; color: var(--bt-muted); font-style: normal; font-size: 12px; }
+  .nav.on, .tabs button.on { background: var(--bt-card); }
+  .nav.add { grid-template-columns: 1fr; color: var(--bt-accent); }
+  .nav.foot { margin-top: auto; }
+  .main { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+  .talk { display: flex; flex-direction: column; min-height: 0; height: 100%; }
+  .talk header, .pad header { display: flex; justify-content: space-between; gap: 16px; align-items: flex-start; padding: 22px 28px 0; }
+  h1 { margin: 0; font-size: 22px; letter-spacing: -.03em; }
+  header p, .status { margin: 4px 0 0; color: var(--bt-muted); }
+  .status { color: var(--bt-accent); font-style: normal; }
+  .log { flex: 1; overflow: auto; padding: 18px 28px; display: flex; flex-direction: column; gap: 12px; }
+  .msg { max-width: 720px; background: var(--bt-bubble); border-radius: 16px; padding: 10px 14px; }
+  .msg.user { margin-left: auto; background: var(--bt-user); color: var(--bt-user-ink); }
+  .msg b { display: block; font-size: 12px; opacity: .7; }
+  .msg p { margin: 2px 0 0; white-space: pre-wrap; }
+  .composer { padding: 0 28px 22px; }
+  textarea {
+    width: 100%; resize: vertical; min-height: 76px;
+    border: 1px solid var(--bt-line); border-radius: 16px;
+    background: var(--bt-card); padding: 12px 14px;
+  }
+  .row, .tabs, .themes { display: flex; gap: 8px; align-items: center; }
+  .row { justify-content: flex-end; margin-top: 8px; }
+  .composer button, .form button, .spread button, .ghost, .themes button, .tabs button {
+    border-radius: 999px; padding: 8px 14px; background: var(--bt-card); border: 1px solid var(--bt-line);
+  }
+  .composer button[type="submit"], .form button[type="submit"], .spread button {
+    background: var(--bt-accent); color: white; border-color: transparent;
+  }
+  .pad { padding: 8px 8px 28px; overflow: auto; }
+  .card, .form {
+    margin: 12px 28px;
+    background: var(--bt-card);
+    border: 1px solid var(--bt-line);
+    border-radius: 16px;
+    padding: 14px 16px;
+  }
+  .form { display: grid; gap: 10px; }
+  label { display: grid; gap: 4px; font-size: 13px; color: var(--bt-muted); }
+  input, select {
+    border: 1px solid var(--bt-line); border-radius: 10px; padding: 8px 10px; background: var(--bt-main);
+  }
+  .check { display: flex; align-items: center; gap: 8px; color: var(--bt-ink); }
+  .tabs { padding: 0 28px; flex-wrap: wrap; }
+  .themes { padding: 0 28px; flex-wrap: wrap; }
+  .error { margin: 12px 28px 0; color: #e02135; }
+  .spread { padding-left: 0; padding-right: 0; }
+  .nav { text-decoration: none; color: inherit; }
+  .nav.link, .sessions .nav { display: block; overflow-wrap: anywhere; }
+  .nav:hover, .nav:focus-visible { background: var(--bt-card); }
+  .log { align-items: flex-start; }
+  .msg { overflow-wrap: anywhere; max-width: min(90%, 720px); }
+  .side h2 { font-size: 12px; font-weight: 500; }
+  .talk [hidden] { display: none; }
+  button:disabled { opacity: .55; cursor: default; }
+  .status { font-size: 13px; }
+  header { flex-wrap: wrap; }
+  @media (max-width: 680px) {
+    .shell { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); height: 100dvh; }
+    .side { max-height: 26vh; padding: 8px; border-right: 0; border-bottom: 1px solid var(--bt-line); }
+    .side h2, .side .brand { margin: 0; padding: 2px 8px; }
+    .sessions, .tools { display: flex; overflow-x: auto; flex-shrink: 0; }
+    .sessions .nav, .tools .nav { width: auto; max-width: 180px; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; flex-shrink: 0; }
+    .talk header, .log, .composer { padding: 10px 12px; }
+  }
+</style>
+</head>
+<body>
+<div id="root" class="shell">
+  <aside class="side">
+    <div class="brand"><strong>AgentTeam</strong><span>DS Bot</span></div>
+    <button class="nav add" id="create-session" disabled>＋ 新建会话</button>
+    <h2 class="label">会话</h2>
+    <nav class="sessions" aria-label="会话"></nav>
+    <h2 class="label">群聊</h2>
+    <nav class="sessions rooms" aria-label="群聊"></nav>
+    <details><summary>新建群聊</summary>
+      <form id="create-group"><label>群名<input name="name" maxlength="80" required></label>
+        <fieldset><legend>成员</legend><span>主管</span><div class="employees"></div></fieldset>
+        <button type="submit">创建</button></form>
+    </details>
+    <h2 class="label">工作台</h2>
+    <nav class="tools" aria-label="工作台">
+      <a class="nav link" href="/console?view=employees">数字员工</a>
+      <a class="nav link" href="/console?view=forum">聊天室</a>
+      <a class="nav link" href="/console?view=mcp&amp;section=servers">MCP 连接器</a>
+      <a class="nav link" href="/console?view=media">图片与视频</a>
+      <a class="nav link" href="/console?view=library">知识库</a>
+      <a class="nav link" href="/console?view=plugins">插件</a>
+      <a class="nav link" href="/console?view=settings">设置</a>
+    </nav>
+  </aside>
+  <main class="main">
+    <section class="talk">
+      <header><h1>对话</h1><span class="status" role="status">正在连接…</span></header>
+      <p class="error" role="alert" hidden></p>
+      <div class="log" role="log" aria-label="聊天记录"></div>
+      <form class="composer">
+        <textarea aria-label="消息" placeholder="输入消息…" maxlength="8000"></textarea>
+        <div class="row">
+          <a href="/console?view=chat">完整对话工作台</a>
+          <button type="button" id="abort-turn" hidden>停止</button>
+          <button type="submit" disabled>发送</button>
+        </div>
+      </form>
+    </section>
+  </main>
+</div>
+<script type="module">
+import { bootShell } from '/shell/agentteam-bridge.js'
+bootShell(document.querySelector('#root'))
+</script>
+</body>
+</html>

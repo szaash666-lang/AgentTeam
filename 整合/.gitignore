@@ -1,0 +1,6 @@
+__pycache__/
+*.py[cod]
+内核/数据/
+内核/配置/配置.yaml
+内核/.venv/
+界面/**/node_modules/
