@@ -1456,8 +1456,7 @@ class Agent:
                     if pending.action == "overseas.publish":
                         from .overseas.pipeline import execute_pending
 
-                        reply = execute_pending(pending.params, employee_id=employee_id)
-                        self.gate.clear_session(msg.session_key)
+                        reply = await asyncio.to_thread(execute_pending, pending.params, employee_id=employee_id)
                         await self._reply(msg, reply)
                         st.add_assistant(reply)
                         return
@@ -1527,12 +1526,13 @@ class Agent:
                 await self._reply(msg, media_reply)
                 return
 
-            from .overseas.pipeline import maybe_handle_text
+            from .overseas.pipeline import maybe_handle_text, wants_overseas
 
-            overseas_reply = maybe_handle_text(
-                text, msg.session_key, self.gate, employee_id=employee_id,
-            )
-            if overseas_reply is not None:
+            if wants_overseas(text):
+                overseas_reply = await asyncio.to_thread(
+                    maybe_handle_text, text, msg.session_key, self.gate, employee_id=employee_id,
+                    sender=msg.sender, operation_id=msg.id,
+                )
                 await self._reply(msg, overseas_reply)
                 st.add_assistant(overseas_reply)
                 return

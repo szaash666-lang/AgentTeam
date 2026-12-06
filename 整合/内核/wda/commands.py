@@ -67,15 +67,19 @@ async def media_command(msg, employee_id: str) -> str | None:
         task_id = result.get("task_id")
     if not result.get("ok"):
         return str(result.get("detail") or "火山方舟未能处理这条请求。")
-    if result.get("url"):
-        image = command == "生图"
-        query = urlencode({"request_id": request_id} if image else {"task_id": task_id})
-        label = "图片" if image else "视频"
-        return f"{label}已生成。[查看{label}](/api/media/result?{query})"
-    if task_id:
-        status = str(result.get("status") or "queued")
-        label = {"queued": "排队中", "running": "生成中"}.get(status, status)
-        return f"视频任务{label}。\n\n任务号：{task_id}\n\n查询进度：/查视频 {task_id}"
+    if command == "生图" and result.get("url"):
+        query = urlencode({"request_id": request_id})
+        return f"图片已生成。[查看图片](/api/media/result?{query})"
+    status = result.get("status")
+    if task_id and status in {"queued", "running", "succeeded"}:
+        if status == "succeeded":
+            query = urlencode({"task_id": task_id})
+            body = f"视频已生成。[查看视频](/api/media/result?{query})"
+        else:
+            label = "排队中" if status == "queued" else "生成中"
+            body = f"视频任务{label}。\n\n任务号：{task_id}\n\n查询进度：/查视频 {task_id}"
+        panel = urlencode({"view": "media", "video_task": task_id})
+        return f"{body}\n\n[在图片与视频中打开](/console?{panel})"
     return str(result.get("detail") or "火山方舟正在处理这条请求。")
 
 

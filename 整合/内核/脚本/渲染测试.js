@@ -426,6 +426,16 @@ console.log('\n转义');
   check('尖括号被转义', !html.includes('<img') && html.includes('&lt;img'));
 }
 
+{
+  const href = '/console?view=media&video_task=mock%3Avideo.1';
+  const link = renderMarkdown('[在图片与视频中打开](' + href + ')');
+  check('聊天视频可在当前工作台打开', link.includes('<a href="' + href.replace('&', '&amp;') + '">'));
+  const download = renderMarkdown('[查看视频](/api/media/result?task_id=mock%3Avideo.1)');
+  check('聊天视频下载链接保留', download.includes('<a href="/api/media/result?task_id=mock%3Avideo.1"'));
+  check('媒体链接拒绝多余参数与其他页面',
+    !renderMarkdown('[在图片与视频中打开](' + href + '&uid=other) [查看视频](/console?view=config)').includes('<a '));
+}
+
 // 10) 执行过程归并。
 //     用户诉求：「不能看到它执行哪些命令」。这条链路一断，
 //     用户就退回「只看到一个转圈」，不敢让 Agent 跑。

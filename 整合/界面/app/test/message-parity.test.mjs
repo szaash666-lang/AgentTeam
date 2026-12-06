@@ -686,6 +686,31 @@ test('file and folder references parse cleanly with no false positives and open 
   }
 })
 
+test('only native video task links open the media panel instead of the workspace', () => {
+  const valid = '/console?view=media&video_task=ark%3Avideo_17'
+  const candidates = [valid, valid + '&uid=other', valid + '#section',
+    '/console?view=media&video_task=bad%2Fpath', '/console?view=media&video_task=']
+  const text = candidates.map((href, index) => `[task-${index}](${href})`).join('\n\n')
+  for (const native of [true, false]) {
+    const query = document.querySelector
+    // The mini DOM supports simple selectors only. Supply the real kernel meta marker.
+    document.querySelector = function (selector) {
+      return selector === 'meta[name="agentteam-kernel"][content="native"]'
+        ? (native ? this.createElement('meta') : null) : query.call(this, selector)
+    }
+    const view = mountDom(React.createElement(MarkdownText, { text, onOpenFile() {} }))
+    try {
+      const anchors = [...view.host.querySelectorAll('a')].map(link => link.getAttribute('href'))
+      assert.deepEqual(anchors, native ? [valid] : [])
+      if (native) assert.equal(view.host.querySelector('a').getAttribute('target'), null)
+      assert.equal(view.host.querySelectorAll('.dsb-file-ref').length, candidates.length - anchors.length)
+    } finally {
+      view.unmount()
+      document.querySelector = query
+    }
+  }
+})
+
 test('desktop Bot replies load local Markdown images through the session-scoped endpoint', async () => {
   const paths = ['sample.png', '/repo/sample.png', 'file:///repo/sample%20image.png', '../outside.png', 'C:%5Cwork%5Cplot.png', '%5C%5Cserver%5Cshare%5Cplot.png']
   const bytes = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1sAAAAASUVORK5CYII='

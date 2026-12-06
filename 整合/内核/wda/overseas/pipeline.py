@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import re
+import tempfile
 import uuid
 from pathlib import Path
 from typing import Any
@@ -75,12 +78,22 @@ class Pipeline:
         brand_bans: list[str] | None = None,
         local_hard: dict[str, list[str]] | None = None,
         model=None,
+        *,
+        render: tuple[str, str] | None = None,
+        scope: str = "",
+        operation_id: str = "",
     ) -> dict:
         markets = list(markets if markets is not None else self.settings["markets"])
+        if render is not None and (render[0] not in MARKETS or render[0] not in markets or render[1] not in CONTAINERS):
+            raise ValueError("请选择当前稿件的市场和成片类型")
         bans = list(brand_bans if brand_bans is not None else self.settings["brand_bans"])
         local_hard = local_hard or {}
+        # Duplicate chat deliveries produce the same draft without starting paid work.
+        piece_id = (uuid.uuid5(uuid.NAMESPACE_URL, json.dumps([scope, operation_id, source])).hex
+                    if render is None and scope and operation_id else uuid.uuid4().hex)
         piece = {
-            "id": uuid.uuid4().hex[:12],
+            "id": piece_id[:12],
+            "scope": scope,
             "state": "源稿审核",
             "source": source,
             "error": "",
@@ -154,6 +167,9 @@ class Pipeline:
                 if adapted["x_over_limit"]:
                     cut["state"] = "改编"
                     cut["error"] = "X 正文超限"
+                    continue
+                if render != (market, container):
+                    cut["state"] = "草稿就绪"
                     continue
                 cut["state"] = "生成中"
                 if hasattr(self.renderer, "market"):
@@ -246,10 +262,14 @@ class Pipeline:
                 published = True
         failed = [item for item in cut["deliveries"] if item["status"] == "失败"]
         issued = [item for item in cut["deliveries"] if item["status"] == "已发出"]
-        if issued:
+        if issued and all(item["status"] in {"已发出", "此容器不发布"} for item in cut["deliveries"]):
             cut["state"] = "已发布"
+        elif issued:
+            cut["state"] = "部分已发布"
         elif failed:
             cut["state"] = "平台失败"
+        elif any(item["status"] == "待手动发布" for item in cut["deliveries"]):
+            cut["state"] = "待手动发布"
         cut["confirmations"].append({
             "who": params.get("who") or "",
             "piece_id": piece["id"],
@@ -267,7 +287,13 @@ class Pipeline:
         folder = self.asset_dir / "pieces"
         folder.mkdir(parents=True, exist_ok=True)
         path = folder / f"{piece['id']}.json"
-        path.write_text(json.dumps(piece, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=folder, delete=False)
+        try:
+            with tmp:
+                json.dump(piece, tmp, ensure_ascii=False, indent=2)
+            os.replace(tmp.name, path)
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
 
     def load(self, piece_id: str) -> dict:
         path = self.asset_dir / "pieces" / f"{piece_id}.json"
@@ -302,30 +328,49 @@ def wants_overseas(text: str) -> bool:
     return stripped.startswith("出海") or stripped.startswith("这篇，出海")
 
 
-def maybe_handle_text(text: str, session_key: str, gate, employee_id: str = "") -> str | None:
+def maybe_handle_text(text: str, session_key: str, gate, employee_id: str = "", *,
+                      sender: str = "", operation_id: str = "") -> str | None:
     if not wants_overseas(text):
         return None
-    source = text.strip()
-    if "\n" in source:
-        first, rest = source.split("\n", 1)
-        if first.startswith("出海") or first.startswith("这篇，出海"):
-            source = rest.strip() or first
-    ensure_registered()
     pipeline = Pipeline(gate=gate)
-    piece = pipeline.run(source)
+    scope = hashlib.sha256(json.dumps([session_key, sender, employee_id]).encode()).hexdigest()
+    if text.strip().startswith("出海选稿"):
+        fields = text.split()
+        formats = {"图文": "image", "视频": "video"}
+        if (len(fields) != 4 or fields[0] != "出海选稿" or not re.fullmatch(r"[0-9a-f]{12}", fields[1])
+                or fields[2] not in MARKETS or fields[3] not in formats):
+            return "用法：出海选稿 稿号 市场 图文或视频，例如 出海选稿 0123456789ab en 视频。"
+        try:
+            piece = pipeline.load(fields[1])
+        except FileNotFoundError:
+            return "当前会话找不到这份稿件。"
+        if piece.get("scope") != scope:
+            return "当前会话找不到这份稿件。"
+        cut = piece["cuts"].get(_key(fields[2], formats[fields[3]]))
+        if not cut or cut["state"] != "草稿就绪":
+            return "这个市场或类型没有通过审核的可用草稿。"
+        lines = [f"{fields[2]} {fields[3]}草稿", cut["localized"], "",
+                 "如需调用方舟，在「图片与视频」中提交以下提示词。网页主管私聊也可发送相应命令。"]
+        if fields[3] == "图文":
+            lines.extend("/生图 " + card["prompt"] for card in cut["cards"])
+        else:
+            lines.append(f"/生视频 面向{cut['card']['region']}观众，使用{cut['card']['language']}旁白和字幕。"
+                         + cut["story"]["script"])
+            lines.append("生成后可在「图片与视频」选择 Postiz 账号并确认发布，或下载后到平台上传。")
+        return "\n".join(lines)
+    first, _, rest = text.strip().partition("\n")
+    inline = first.removeprefix("这篇，出海") if first.startswith("这篇，出海") else first.removeprefix("出海")
+    source = "\n".join(part for part in (inline.lstrip(" ：:"), rest.strip()) if part)
+    if not source:
+        return "请发送「出海」和原稿，可以换行粘贴。"
+    ensure_registered()
+    piece = pipeline.run(source, scope=scope, operation_id=operation_id)
     lines = summarize(piece)
-    for market in dict.fromkeys(cut["market"] for cut in piece["cuts"].values()):
-        for container in CONTAINERS:
-            cut = piece["cuts"].get(_key(market, container))
-            if cut and cut["state"] == "待确认":
-                asked = pipeline.request_confirm(
-                    piece, market, container, session_key, who=session_key, employee_id=employee_id,
-                )
-                if asked.get("ok"):
-                    lines.append(asked["prompt"])
-                elif asked.get("error"):
-                    lines.append(asked["error"])
-                return "\n".join(lines)
+    ready = next((cut for cut in piece["cuts"].values() if cut["state"] == "草稿就绪"), None)
+    if ready:
+        kind = "图文" if ready["container"] == "image" else "视频"
+        lines += ["", "选择市场与类型（图文或视频）查看草稿和生成提示词，例如：",
+                  f"出海选稿 {piece['id']} {ready['market']} {kind}"]
     return "\n".join(lines)
 
 
@@ -337,7 +382,10 @@ def execute_pending(params: dict, *, employee_id: str = "") -> str:
     result = pipeline.execute(piece, params, employee_id=employee_id)
     if not result.get("ok"):
         return str(result.get("error") or "不能确认")
-    return f"已处理 {params.get('market')} {params.get('container')}：{result.get('state')}"
+    reply = f"已处理 {params.get('market')} {params.get('container')}：{result.get('state')}"
+    if result.get("state") == "待手动发布":
+        reply += "。请使用「图片与视频」的发布入口，或到对应平台上传审核过的素材。"
+    return reply
 
 
 def _blank_cut(market: str, container: str) -> dict:

@@ -6,6 +6,14 @@ import os
 import time
 
 
+def manual_media_publish() -> dict:
+    return {
+        "status": "待手动发布",
+        "error": "请在「图片与视频」中通过 Postiz 分发，或前往目标平台上传成片。",
+        "external_id": "",
+    }
+
+
 def credential(platform: str) -> str:
     try:
         from ..config import get_config

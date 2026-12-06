@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-from ..overseas.transport import publish_json, pull_json
+from ..overseas.transport import manual_media_publish, pull_json
 
-_PUBLISH = "https://open.tiktokapis.com/v2/post/publish/video/init/"
 _METRICS = "https://open.tiktokapis.com/v2/video/query/"
 
 
@@ -12,12 +11,7 @@ class TikTokPlugin:
     name = "tiktok"
 
     def publish(self, pack: dict) -> dict:
-        payload = {
-            "caption": pack.get("caption") or "",
-            "hashtags": pack.get("hashtags") or [],
-            "video_path": pack.get("video_path") or "",
-        }
-        return publish_json(self.name, _PUBLISH, payload)
+        return manual_media_publish()
 
     def pull_metrics(self, external_id: str) -> dict:
         pulled = pull_json(self.name, _METRICS, external_id)

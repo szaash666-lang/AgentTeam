@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-from ..overseas.transport import publish_json, pull_json
+from ..overseas.transport import manual_media_publish, pull_json
 
-_PUBLISH = "https://www.googleapis.com/youtube/v3/videos"
 _METRICS = "https://youtubeanalytics.googleapis.com/v2/reports"
 
 
@@ -12,16 +11,7 @@ class YouTubePlugin:
     name = "youtube"
 
     def publish(self, pack: dict) -> dict:
-        payload = {
-            "snippet": {
-                "title": pack.get("title") or "",
-                "description": pack.get("description") or "",
-                "tags": pack.get("tags") or [],
-            },
-            "video_path": pack.get("video_path") or "",
-            "thumbnail_path": pack.get("thumbnail_path") or "",
-        }
-        return publish_json(self.name, _PUBLISH, payload)
+        return manual_media_publish()
 
     def pull_metrics(self, external_id: str) -> dict:
         pulled = pull_json(self.name, _METRICS, external_id)

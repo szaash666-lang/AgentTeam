@@ -44,7 +44,7 @@ def _payload(row):
     if status == "succeeded":
         if not row["url"] or row["expires"] <= time.time():
             return _error(410, "生成链接已过期", "expired", **fields)
-        return 200, {"ok": True, "status": status, "url": row["url"], **fields}
+        return 200, {"ok": True, "status": status, "url": row["url"], "expires_at": row["expires"], **fields}
     if status in ("queued", "running"):
         return 200, {"ok": True, "status": status, **fields}
     if status == "unknown":
@@ -175,7 +175,10 @@ class MediaService:
 
 
 def register_media_routes(app):
+    from .media_distribution import register_distribution_routes
+
     service = MediaService()
+    register_distribution_routes(app, service)
 
     def param(query, key):
         values = query.get(key) or [""]

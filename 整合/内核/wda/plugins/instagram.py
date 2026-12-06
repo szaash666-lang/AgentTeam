@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-from ..overseas.transport import publish_json, pull_json
+from ..overseas.transport import manual_media_publish, pull_json
 
-_PUBLISH = "https://graph.facebook.com/v21.0/me/media"
 _METRICS = "https://graph.facebook.com/v21.0/insights"
 
 
@@ -12,13 +11,7 @@ class InstagramPlugin:
     name = "instagram"
 
     def publish(self, pack: dict) -> dict:
-        payload = {
-            "caption": pack.get("caption") or "",
-            "image_paths": pack.get("image_paths") or [],
-            "alt_texts": pack.get("alt_texts") or [],
-            "video_path": pack.get("video_path") or "",
-        }
-        return publish_json(self.name, _PUBLISH, payload)
+        return manual_media_publish()
 
     def pull_metrics(self, external_id: str) -> dict:
         pulled = pull_json(self.name, _METRICS, external_id)

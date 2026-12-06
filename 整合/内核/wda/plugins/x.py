@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from ..overseas.transport import publish_json, pull_json
+from ..overseas.transport import manual_media_publish, publish_json, pull_json
 
 _PUBLISH = "https://api.x.com/2/tweets"
 _METRICS = "https://api.x.com/2/tweets"
@@ -12,12 +12,12 @@ class XPlugin:
     name = "x"
 
     def publish(self, pack: dict) -> dict:
-        payload = {
-            "text": pack.get("text") or "",
-            "image_paths": pack.get("image_paths") or [],
-            "video_path": pack.get("video_path") or "",
-        }
-        return publish_json(self.name, _PUBLISH, payload)
+        if pack.get("image_paths") or pack.get("video_path"):
+            return manual_media_publish()
+        text = pack.get("text")
+        if not isinstance(text, str) or not text.strip():
+            return {"status": "失败", "error": "文字不能为空", "external_id": ""}
+        return publish_json(self.name, _PUBLISH, {"text": text})
 
     def pull_metrics(self, external_id: str) -> dict:
         pulled = pull_json(self.name, f"{_METRICS}/{external_id}", external_id)

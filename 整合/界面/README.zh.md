@@ -14,6 +14,8 @@ DS Bot 是一个基于 [DeepSeek Harness](https://github.com/deepseek-ai/deepsee
 
 侧栏的「图片与视频」可通过火山方舟生成图片和视频。配置模型与服务端 API Key 后，也可从主管私聊提交提示词并查询视频进度。[火山方舟配置与用法](../内核/使用说明.md#用火山方舟生成图片和视频)
 
+要把成片分发到 YouTube 或 Instagram Reels，先在 Postiz 中授权账号，并在内核设置 `POSTIZ_API_KEY`。随后可在视频卡片勾选账号、确认分发，并逐个查看发布回执。[Postiz 配置与用法](../内核/使用说明.md#用-postiz-分发生成的视频)
+
 两个界面共用 DS Bot v0.4.6 的源码，固定提交为 `5af851bb634f97f6db3c12bc08d0bd68204ec292`。装好 Git 和 Node 24 后，在当前目录运行以下命令。第一条命令将源码取到 `ds-bot/`，已有的本地副本会保留。
 
 ```sh

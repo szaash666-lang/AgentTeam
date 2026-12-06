@@ -2,20 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
+import re
 import sys
 import tempfile
+import threading
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-
-from wda.overseas.metrics import next_brief, snapshot_from_pull
-from wda.overseas.staff import ROSTER, summarize
-from wda.overseas.pipeline import PUBLISH_ACTION, Pipeline
-from wda.overseas.volcengine import RenderResult, VolcengineRenderer
-from wda.security import SecurityGate
-
 
 class CountingRenderer:
     def __init__(self, inner) -> None:
@@ -34,12 +31,16 @@ class CountingRenderer:
 
 class FixtureRenderer:
     def render_image(self, cards, dest):
+        from wda.overseas.volcengine import RenderResult
+
         dest.mkdir(parents=True, exist_ok=True)
         path = dest / "1"
         path.write_bytes(b"image")
         return RenderResult(True, [str(path)])
 
     def render_video(self, story, dest):
+        from wda.overseas.volcengine import RenderResult
+
         dest.mkdir(parents=True, exist_ok=True)
         path = dest / "final"
         path.write_bytes(b"video")
@@ -85,9 +86,36 @@ def publishers(status: str = "失败") -> dict[str, RecordingPublisher]:
     return {name: RecordingPublisher(status=status) for name in ("youtube", "tiktok", "instagram", "x")}
 
 
+async def check_chat_dispatch():
+    from wda.app import Agent
+    from wda.schemas import InboundMessage
+
+    agent = Agent()
+    replies = []
+    event_thread = threading.get_ident()
+
+    async def receive(message):
+        replies.append(message.text)
+
+    def draft(*args, **kwargs):
+        assert threading.get_ident() != event_thread
+        return "草稿已就绪"
+
+    agent.bus.register_outbound("local", receive)
+    with patch("wda.overseas.pipeline.maybe_handle_text", side_effect=draft):
+        await agent._handle(InboundMessage(channel="local", sender="overseas-test", text="出海\n介绍春茶。"))
+    assert replies == ["草稿已就绪"]
+
+
 def main() -> None:
     source = "今天把这篇说明带给海外读者。"
-    with tempfile.TemporaryDirectory() as raw:
+    with tempfile.TemporaryDirectory() as raw, patch.dict(os.environ, {"WDA_STORAGE_ROOT": raw}):
+        from wda.overseas.metrics import next_brief, snapshot_from_pull
+        from wda.overseas.pipeline import PUBLISH_ACTION, Pipeline, maybe_handle_text
+        from wda.overseas.staff import ROSTER, summarize
+        from wda.overseas.volcengine import VolcengineRenderer
+        from wda.security import SecurityGate
+
         folder = Path(raw)
         gate = SecurityGate()
         closed = VolcengineRenderer(api_key_env="VOLCENGINE_ARK_API_KEY")
@@ -120,7 +148,7 @@ def main() -> None:
         ready_dir = folder / "ready"
         ready_pubs = publishers()
         ready = Pipeline(settings(ready_dir), gate, FixtureRenderer(), ready_pubs)
-        piece = ready.run(source, ["en"])
+        piece = ready.run(source, ["en"], render=("en", "image"))
         image = cut(piece, "en", "image")
         if image["state"] != "待确认":
             fail(f"图文应待确认，实际 {image['state']} {image['error']}")
@@ -147,7 +175,7 @@ def main() -> None:
                 api_key_env="VOLCENGINE_ARK_API_KEY",
             )
             broken = Pipeline(settings(folder / "fail", video_endpoint="fail", image_endpoint="fail-image"), gate, failing, publishers())
-            failed = broken.run(source, ["en"])
+            failed = broken.run(source, ["en"], render=("en", "video"))
         finally:
             os.environ.pop("VOLCENGINE_ARK_API_KEY", None)
         video = cut(failed, "en", "video")
@@ -166,7 +194,7 @@ def main() -> None:
         }
         mixed_gate = SecurityGate()
         mixed = Pipeline(settings(folder / "mixed"), mixed_gate, FixtureRenderer(), mixed_pubs)
-        mixed_piece = mixed.run(source, ["en"])
+        mixed_piece = mixed.run(source, ["en"], render=("en", "video"))
         video_cut = cut(mixed_piece, "en", "video")
         if video_cut["state"] != "待确认":
             fail(f"短视频应待确认，实际 {video_cut['state']} {video_cut['error']}")
@@ -179,6 +207,7 @@ def main() -> None:
         statuses = {item["platform"]: item["status"] for item in video_cut["deliveries"]}
         if statuses["tiktok"] != "失败" or statuses["youtube"] != "已发出":
             fail(f"一个平台失败不应改掉其他平台：{statuses}")
+        assert done["state"] == "部分已发布"
         print("5 单个平台失败不撤销其他平台")
 
         pulled = snapshot_from_pull(
@@ -211,6 +240,42 @@ def main() -> None:
             if name not in report:
                 fail(f"回复里没有 {name}")
         print("7 不同任务分给不同员工")
+
+        # 正常聊天与同一轮重放都只准备稿件，跨会话或岗位不能读取草稿。
+        counter = CountingRenderer(FixtureRenderer())
+        chat = Pipeline(settings(folder / "chat"), gate, counter)
+        with patch("wda.overseas.pipeline.Pipeline", return_value=chat), patch("wda.overseas.pipeline.ensure_registered"):
+            def handle(text, session="local:session", sender="viewer", employee=""):
+                return maybe_handle_text(text, session, gate, employee, sender=sender, operation_id="turn-1")
+
+            draft = handle("出海\n" + source)
+            piece_id = re.search(r"出海选稿 ([a-f0-9]{12})", draft).group(1)
+            assert draft == handle("出海\n" + source)
+            assert len(list((chat.asset_dir / "pieces").glob("*.json"))) == 1
+            selection = f"出海选稿 {piece_id} es 视频"
+            video_prompt = handle(selection)
+            assert "/生视频 " in video_prompt and "西班牙语旁白" in video_prompt and source in video_prompt
+            assert "/生图 " in handle(f"出海选稿 {piece_id} en 图文")
+            assert "找不到" in handle(selection, session="local:other")
+            assert "找不到" in handle(selection, sender="other")
+            assert "找不到" in handle(selection, employee="other")
+            assert not counter.calls and gate.peek_pending("local:session") is None
+        print("8 聊天出海草稿支持同轮重放和按市场选稿，选择前后均不发起付费调用")
+
+        # 内置媒体发布器只交接素材，不把媒体路径或容器 ID 记为已经发布。
+        manual = chat.run(source, ["en"], render=("en", "video"))
+        assert counter.calls == [("video", "en")]
+        handoff = chat.request_confirm(manual, "en", "video", "manual")
+        assert gate.confirm_pending("manual", PUBLISH_ACTION, handoff["params"])
+        with patch("httpx.post", side_effect=AssertionError("不应把本机路径提交到平台")):
+            result = chat.execute(manual, handoff["params"])
+        assert result["ok"] and not result["published"] and result["state"] == "待手动发布"
+        assert all(row["status"] == "待手动发布" and not row["external_id"]
+                   for row in cut(manual, "en", "video")["deliveries"])
+        print("9 内置四平台媒体发布均显示待手动发布")
+
+        asyncio.run(check_chat_dispatch())
+        print("10 真实聊天入口在工作线程执行出海操作并送回回复")
 
     print("内容出海离线验收通过")
 

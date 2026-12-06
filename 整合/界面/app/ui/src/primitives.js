@@ -459,7 +459,9 @@ function MarkdownImg(props) {
 const elements = ({ labels, onOpenFile, onRevealFolder, fileMentions }) => ({
   img: MarkdownImg,
   a: ({ node: _node, children, ...props }) => {
-    if (props.href?.startsWith(MENTION_ORIGIN)) {
+    // Keep the native panel in this window, including the Electron browser's owner cookie.
+    const mediaPanel = /^\/console\?view=media&video_task=(?:[A-Za-z0-9_.-]|%3A){1,160}$/.test(props.href) && nativeKernel()
+    if (mediaPanel || props.href?.startsWith(MENTION_ORIGIN)) {
       return h(InLinkContext.Provider, { value: true }, h('a', props, children))
     }
     if (typeof onOpenFile === 'function' || typeof onRevealFolder === 'function') {

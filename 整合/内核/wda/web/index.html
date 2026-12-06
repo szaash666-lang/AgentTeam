@@ -6678,6 +6678,10 @@ function renderAskCard(a) {
   // 行内 markdown。只作用于正文，不能碰等宽块的内容，
   // 否则表格里的 `*` 或 `#` 会被当成语法吃掉。
   const inlineMd = t => t
+    .replace(/\[(在图片与视频中打开)\]\((\/console\?view=media&amp;video_task=(?:[A-Za-z0-9_.-]|%3A){1,160})\)/g,
+      '<a href="$2">$1</a>')
+    .replace(/\[(查看图片|查看视频)\]\((\/api\/media\/result\?(?:request_id=[0-9a-f]{32}|task_id=(?:[A-Za-z0-9_.-]|%3A){1,160}))\)/g,
+      '<a href="$2" rel="noreferrer">$1</a>')
     .replace(/^#{1,3}\s+(.+)$/gm, '<h3>$1</h3>')
     .replace(/`([^`\n]+)`/g, '<code>$1</code>')
     .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
@@ -9425,6 +9429,7 @@ function renderAskCard(a) {
     { key: 'accounts', label: 'GitHub 等账号' },
     { key: 'mail', label: 'QQ 邮箱等邮箱' },
     { key: 'servers', label: 'MCP 工具' },
+    { key: 'distribution', label: '视频分发' },
   ];
 
   const PAGE_GROUPS = {
@@ -13371,12 +13376,50 @@ const EFF_DESC = [
   function panelMcp(host = dBody, section = 'servers') {
     if (section === 'accounts') { void renderConnectors(host); return; }
     if (section === 'mail') { void renderMail(host); return; }
+    if (section === 'distribution') { renderDistributionConnector(host); return; }
     const content = el('div', '', '正在读取 MCP 连接…');
     host.appendChild(content);
     api('/api/mcp').then(mc => {
       content.replaceChildren();
       panelMcpServers(content, mc);
     }).catch(error => { content.textContent = error.message || '读取 MCP 连接失败'; });
+  }
+
+  function renderDistributionConnector(host) {
+    const card = el('section', 'card');
+    const title = textEl('h3', '', 'Postiz 视频分发');
+    const setup = textEl('p', 'mk-sub', '在 Postiz 中授权 YouTube 或 Instagram 账号，将 POSTIZ_API_KEY 写入内核的 .env 并重启。自托管时还需填写 POSTIZ_API_BASE_URL。');
+    const check = textEl('button', 'btn s', '检查已连接账号');
+    const open = textEl('button', 'btn p', '打开图片与视频');
+    const result = textEl('p', 'mk-sub', '');
+    const accounts = el('ul');
+    check.type = open.type = 'button';
+    result.setAttribute('role', 'status');
+    open.onclick = () => switchView('media');
+    check.onclick = async () => {
+      check.disabled = true;
+      accounts.replaceChildren();
+      result.textContent = '正在读取 Postiz 账号…';
+      try {
+        const data = await api('/api/media/distribution/channels');
+        const channels = data.channels || [];
+        result.textContent = !data.configured ? '尚未配置 Postiz API Key。'
+          : channels.length ? '可分发到以下账号。在已生成的视频下选择目标账号。'
+          : '当前工作区没有可用的 YouTube 或 Instagram 账号。';
+        for (const channel of channels) {
+          const platform = channel.provider === 'youtube' ? 'YouTube' : 'Instagram';
+          accounts.appendChild(textEl('li', '', platform + ' · ' + channel.name));
+        }
+      } catch (error) {
+        result.textContent = error.message || '账号读取失败，请检查 Postiz 配置。';
+      } finally {
+        check.disabled = false;
+      }
+    };
+    const actions = el('div', 'connector-sections');
+    actions.append(check, open);
+    card.append(title, setup, actions, result, accounts);
+    host.appendChild(card);
   }
 
   function panelMcpServers(host, mc) {

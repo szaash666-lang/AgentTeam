@@ -60,12 +60,13 @@ async def check_media_commands(agent, client):
 
     state = (await rpc(client, "state"))["value"]
     sid = next(bot["sessionId"] for bot in state["bots"] if bot["id"] == "chief")
-    task = "test-video"
+    task = "test:video.1"
     remote = "https://example.invalid/output?signature=test"
     renderer = Mock()
     renderer.generate_image.return_value = RenderResult(True, url=remote)
     renderer.create_video.return_value = RenderResult(True, task_id=task)
-    renderer.get_video.return_value = RenderResult(True, status="succeeded", url=remote)
+    renderer.get_video.side_effect = [RenderResult(True, status="running"),
+                                      RenderResult(True, status="succeeded", url=remote)]
 
     async def send(text, turn_id, cookie):
         response = await client.post("/api/bot", json={
@@ -82,16 +83,27 @@ async def check_media_commands(agent, client):
         body = await send("/生图 雪山", "image-1", owner)
         link = re.search(r"\[查看图片\]\(([^)]+)\)", body).group(1)
         assert remote not in body and link.startswith("/api/media/result?request_id=")
+        assert "/console?" not in body
         assert (await client.get(link, headers={"Cookie": f"agentteam_media={owner}"})).status_code == 302
         assert (await client.get(link, headers={"Cookie": f"agentteam_media={other}"})).status_code == 404
         assert await send("/生图 雪山", "image-1", owner) == body
         assert renderer.generate_image.call_count == 1
         assert "已经用于其他内容" in await send("/生图 日落", "image-1", owner)
-        assert task in await send("/生视频 落雪", "video-1", owner)
-        assert "找不到此视频任务" in await send("/查视频 " + task, "status-1", other)
-        video = await send("/查视频 " + task, "status-2", owner)
-        assert remote not in video and "/api/media/result?task_id=test-video" in video
-        assert renderer.create_video.call_count == 1 and renderer.get_video.call_count == 1
+        panel = "/console?view=media&video_task=test%3Avideo.1"
+        queued = await send("/生视频 落雪", "video-1", owner)
+        assert panel in queued and f"/查视频 {task}" in queued
+        denied = await send("/查视频 " + task, "status-1", other)
+        assert "找不到此视频任务" in denied and "/console?" not in denied
+        running = await send("/查视频 " + task, "status-2", owner)
+        assert "生成中" in running and panel in running
+        video = await send("/查视频 " + task, "status-3", owner)
+        assert panel in video and remote not in video and "/api/media/result?task_id=test%3Avideo.1" in video
+        assert renderer.create_video.call_count == 1 and renderer.get_video.call_count == 2
+        renderer.create_video.return_value = RenderResult(True, task_id="failed-video")
+        renderer.get_video.side_effect = [RenderResult(False, status="failed", error="视频任务失败")]
+        await send("/生视频 细雨", "video-2", owner)
+        failed = await send("/查视频 failed-video", "status-4", owner)
+        assert "视频任务失败" in failed and "/console?" not in failed and "/api/media/result" not in failed
         assert "用法" in await send("/生图", "help-1", owner)
         for text, via, employee in [("生图 雪山", "ws", ""), ("/生图 雪山", "group", ""),
                                     ("/生图 雪山", "ws", "coding"), ("/生图库", "ws", "")]:
