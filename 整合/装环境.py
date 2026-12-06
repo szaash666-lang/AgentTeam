@@ -83,7 +83,7 @@ def main() -> int:
         说(f"已经有环境了：{VENV}")
         说("跳过创建，直接检查依赖。")
     else:
-        说("[1/4] 找 Python…")
+        说("[1/5] 找 Python…")
         try:
             py = 找Python()
         except RuntimeError as exc:
@@ -91,7 +91,7 @@ def main() -> int:
             return 2
         说(f"      用：{py}")
 
-        说("[2/4] 建虚拟环境（大约 20 秒）…")
+        说("[2/5] 建虚拟环境（大约 20 秒）…")
         r = subprocess.run([py, "-m", "venv", str(VENV)],
                            capture_output=True, text=True)
         if r.returncode != 0 or not PY.exists():
@@ -102,7 +102,7 @@ def main() -> int:
             说("修法：重装 Python，勾上「pip」和「venv」。")
             return 2
 
-    说("[3/4] 装依赖…")
+    说("[3/5] 装依赖…")
     说("      先走清华镜像，失败再退回官方源。")
     装好 = False
     for 源 in (MIRROR, None):
@@ -125,7 +125,22 @@ def main() -> int:
         说(f"  {PY} -m pip install -r requirements.txt")
         return 2
 
-    说("[4/4] 验证…")
+    说("[4/5] 知乎 CLI（可选，装不上不影响启动）…")
+    说("      从官方 manifest 下载，按 SHA-256 校验。")
+    try:
+        import importlib
+
+        sys.path.insert(0, str(ROOT))
+        zhihu_install = importlib.import_module("wda.zhihu_install")
+        ok, note = zhihu_install.ensure()
+        说("      " + note)
+        if not ok:
+            说("      需要时可在 设置 → 知乎 里重试，或按 文档\\接入知乎CLI.md 手动安装。")
+    except Exception as exc:  # noqa: BLE001
+        # 这一步失败不该拦住启动：pip 依赖才是必需项。
+        说(f"      跳过：{type(exc).__name__}: {exc}")
+
+    说("[5/5] 验证…")
     r = subprocess.run([str(PY), "-c", "import yaml, pydantic, httpx, websockets; print('核心依赖 OK')"],
                        capture_output=True, text=True)
     说("      " + (r.stdout.strip() or r.stderr.strip()[:200]))

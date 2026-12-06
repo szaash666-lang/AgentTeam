@@ -24,7 +24,6 @@ import { isShortcutRecording } from './shortcuts-model.js'
 import { isImeComposing } from './enter-key.js'
 import {
   AboutPage,
-  ApiPage,
   AppearancePage,
   BotModelsPage,
   BotSettingsForm,
@@ -52,6 +51,7 @@ import {
   SettingsPalette,
   ShortcutsPage,
   UsagePage,
+  ZhihuPage,
 } from './settings-pages.js'
 
 const isMac = () => typeof navigator !== 'undefined' && /mac|iphone|ipad/i.test(navigator.userAgentData?.platform ?? navigator.platform ?? navigator.userAgent ?? '')
@@ -83,7 +83,7 @@ const NAV_GROUPS = visibleNav([
     id: 'connect',
     label: 'Connect',
     icon: 'connectors',
-    pages: [['connectors', 'Connectors'], ['im', 'IM'], ['phone', 'Phone'], ['api', 'API']],
+    pages: [['connectors', 'Connectors'], ['im', 'IM'], ['phone', 'Phone'], ['zhihu', '知乎']],
     section: 'main',
   },
   {
@@ -120,7 +120,7 @@ export const dshPages = dsh => (dsh?.sections ?? []).filter(row => row.id !== ''
 const hasSection = (dsh, id) => (dsh?.sections ?? []).some(row => row.id === id)
 const dshItem = (dsh, id) => h('div', { key: id, className: 'bt-dsh-item', 'data-item': id },
   dsh.preferences && PREFERENCE_ITEMS.has(id) ? h(SettingsPreferences, { id, preferences: dsh.preferences }) : dsh.renderSlot('settings.general.item', {}, { only: id }))
-const PAGE_ICONS = { ...SETTINGS_ICONS, overview: OverviewIcon, account: PersonIcon, shortcuts: KeyboardIcon, appearance: PaletteIcon, models: SlidersIcon, 'bot-models': LayersIcon, 'local-agents': TerminalIcon, connectors: ConnectorIcon, im: SendIcon, phone: PhoneIcon, api: ApiIcon, capabilities: BlocksIcon, 'deepseek-services': WaveIcon, browser: GlobeIcon, 'web-search': SearchIcon, knowledge: BookIcon, plugins: PuzzleIcon, computer: MonitorIcon, schedules: ClockIcon, secrets: KeyIcon, privacy: ShieldIcon, feedback: FeedbackIcon, about: InfoIcon }
+const PAGE_ICONS = { ...SETTINGS_ICONS, overview: OverviewIcon, account: PersonIcon, shortcuts: KeyboardIcon, appearance: PaletteIcon, models: SlidersIcon, 'bot-models': LayersIcon, 'local-agents': TerminalIcon, connectors: ConnectorIcon, im: SendIcon, phone: PhoneIcon, api: ApiIcon, zhihu: ApiIcon, capabilities: BlocksIcon, 'deepseek-services': WaveIcon, browser: GlobeIcon, 'web-search': SearchIcon, knowledge: BookIcon, plugins: PuzzleIcon, computer: MonitorIcon, schedules: ClockIcon, secrets: KeyIcon, privacy: ShieldIcon, feedback: FeedbackIcon, about: InfoIcon }
 
 // What each MEMORY.md holds by default, in characters of entry text.
 const MEMORY_SIZES = [
@@ -1034,7 +1034,7 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
       case 'connectors': return h(ConnectorsPage, { roster, actions })
       case 'im': return h(ImPage, { roster, actions })
       case 'phone': return h(PhonePage, { roster, actions, Section: SetSection, Row: SetRow })
-      case 'api': return h(ApiPage, { roster, actions, Section: SetSection, Row: SetRow })
+      case 'zhihu': return h(ZhihuPage, { roster, actions, Section: SetSection, Row: SetRow })
       case 'computer': return h(ComputerPage, { roster, actions, run, Section: SetSection, Row: SetRow, Switch })
       case 'browser': return h(BrowserPage, { roster, actions, run, Section: SetSection, Row: SetRow })
       case 'knowledge': return h(KnowledgePage, { actions })

@@ -97,6 +97,12 @@ def _run(args: list[str], *, timeout: float = _TIMEOUT) -> dict[str, Any]:
     env = os.environ.copy()
     env.setdefault(CLI_HOME_ENV, str(cli_home()))
     # 不把 secret 放进参数：CLI 自己从环境变量或系统凭据库读。
+    # 界面上存的那份优先于终端环境变量 —— 用户显式在界面填了就以它为准。
+    from .zhihu_store import load_secret
+
+    stored = load_secret()
+    if stored:
+        env["ZHIHU_ACCESS_SECRET"] = stored
 
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
     try:
@@ -171,6 +177,82 @@ def _items_of(payload: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 # --------------------------------------------------------------- 对外能力
+
+
+def verify() -> tuple[bool, str]:
+    """在线验证当前凭证（会联网，不消耗额度）。
+
+    返回 (是否通过, 可读说明)。CLI 的 ``auth status --verify`` 在缺凭证时
+    也是退出码 0，所以必须看返回体里的 ``verification`` 字段，不能只看退出码。
+    """
+    exe = locate()
+    if exe is None:
+        return False, install_hint()
+
+    env = os.environ.copy()
+    env.setdefault(CLI_HOME_ENV, str(cli_home()))
+    from .zhihu_store import load_secret
+
+    stored = load_secret()
+    if stored:
+        env["ZHIHU_ACCESS_SECRET"] = stored
+
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+    try:
+        proc = subprocess.run(
+            [str(exe), "auth", "status", "--verify"],
+            capture_output=True,
+            timeout=30,
+            env=env,
+            creationflags=creationflags,
+        )
+    except subprocess.TimeoutExpired:
+        return False, "验证超时（30 秒）。网络不通或知乎响应慢。"
+    except OSError as exc:
+        return False, f"启动 zhihu-cli 失败：{exc}"
+
+    out = (proc.stdout or b"").decode("utf-8", "replace").strip()
+    try:
+        payload = json.loads(out) if out else {}
+    except ValueError:
+        payload = {}
+
+    if not isinstance(payload, dict):
+        payload = {}
+    verification = str(payload.get("verification") or "").strip()
+    env_set = bool(payload.get("environment_set"))
+    keychain = str(payload.get("keychain") or "").strip()
+    masked = str(payload.get("masked") or "").strip()
+
+    # 先看 verification：ok:false 时它也可能带着明确原因，
+    # 只按 ok 判断会把「凭证无效」说成笼统的「验证未通过」。
+    if verification in {"ok", "verified", "success", "valid"}:
+        source = "环境变量" if env_set else (f"系统凭据库（{keychain}）" if keychain and keychain != "not_found" else "凭证")
+        suffix = f"，{masked}" if masked else ""
+        return True, f"验证通过（来源：{source}{suffix}）。"
+    if verification in {"invalid", "failed", "unauthorized", "rejected"}:
+        suffix = f"（{masked}）" if masked else ""
+        return False, f"凭证被知乎拒绝{suffix}：可能已失效、被删除，或没有该接口的权限。"
+    if verification == "unreachable":
+        return False, "连不上知乎，请检查网络后重试。"
+
+    if payload.get("ok") is False:
+        error = payload.get("error")
+        message = ""
+        if isinstance(error, dict):
+            message = str(error.get("message") or "").strip()
+        # 缺凭证时 CLI 只回 ok:false，不带 error.message —— 要自己说清楚。
+        if not message:
+            if not env_set and keychain in {"", "not_found"}:
+                return False, "还没有可用的 Access Secret，请先保存再测试。"
+            message = "验证未通过。"
+        return False, message
+
+    if verification in {"not_performed", ""}:
+        if not env_set and keychain in {"", "not_found"}:
+            return False, "还没有可用的 Access Secret，请先保存再测试。"
+        return False, "CLI 没有执行在线验证，请重试一次。"
+    return False, f"验证结果未知：{verification}"
 
 
 def search(query: str, count: int = 5) -> str:

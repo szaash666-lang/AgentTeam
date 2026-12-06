@@ -310,7 +310,6 @@ const hiddenTurn = (roster, sessionId, turn) => (roster?.exchangeTurns && sessio
 // revision, plugins, etc.) both hit in O(1) and return the exact same row objects.
 const committedRowsCache = new WeakMap()
 const valueKeyCache = new WeakMap()
-const apiTokensKeyCache = new WeakMap()
 
 function stableValueKey(value) {
   if (value === undefined || value === null) return ''
@@ -333,19 +332,14 @@ function stableValueKey(value) {
   return key
 }
 
-function apiTokensKey(tokens) {
-  if (!Array.isArray(tokens) || tokens.length === 0) return ''
-  let key = apiTokensKeyCache.get(tokens)
-  if (key === undefined) {
-    key = tokens.map(item => `${item?.keyId ?? ''}:${item?.name ?? ''}`).join('\0')
-    apiTokensKeyCache.set(tokens, key)
-  }
-  return key
+function zhihuStateKey(state) {
+  if (!state || typeof state !== 'object') return ''
+  return `${state.configured ? 1 : 0}${state.installed ? 1 : 0}${state.savedAt ?? 0}`
 }
 
 function committedRosterVersion(roster, sessionId) {
   const sid = sessionId ?? ''
-  return `${sid}\u0001${stableValueKey(sid ? roster?.exchangeTurns?.[sid] : undefined)}\u0001${stableValueKey(sid ? roster?.closedCards?.[sid] : undefined)}\u0001${stableValueKey(sid ? roster?.apiVia?.[sid] : undefined)}\u0001${stableValueKey(sid ? roster?.imVia?.[sid] : undefined)}\u0001${apiTokensKey(roster?.api?.tokens)}`
+  return `${sid}\u0001${stableValueKey(sid ? roster?.exchangeTurns?.[sid] : undefined)}\u0001${stableValueKey(sid ? roster?.closedCards?.[sid] : undefined)}\u0001${stableValueKey(sid ? roster?.apiVia?.[sid] : undefined)}\u0001${stableValueKey(sid ? roster?.imVia?.[sid] : undefined)}\u0001${zhihuStateKey(roster?.zhihu)}`
 }
 
 function committedRowsOf(events, roster, sessionId) {

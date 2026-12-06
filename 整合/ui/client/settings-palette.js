@@ -33,7 +33,7 @@ export const SEARCH_ENTRIES = [
   { id: 'connectors', label: 'Connectors', group: 'Connect', page: 'connectors', icon: 'connectors', keywords: 'github mail email notion figma linear slack 连接器 邮箱 应用' },
   { id: 'im', label: 'IM', group: 'Connect', page: 'im', icon: 'im', keywords: 'wechat weixin feishu dingtalk wecom qq telegram discord slack 微信 飞书 钉钉 企微 聊天软件' },
   { id: 'phone', label: 'Phone', group: 'Connect', page: 'phone', icon: 'phone', keywords: 'mobile app qr relay android ios remote 手机 二维码 远控 配对' },
-  { id: 'api', label: 'API', group: 'Connect', page: 'api', icon: 'api', keywords: 'token port client external agent mcp api 端口 令牌' },
+  { id: 'zhihu', label: '知乎', group: 'Connect', page: 'zhihu', icon: 'api', keywords: 'zhihu access secret token 知乎 凭证 密钥' },
   { id: 'computer', label: 'Computer use', group: 'Tools', page: 'computer', icon: 'computer', keywords: 'screen accessibility mouse keyboard desktop 电脑操控 屏幕 辅助功能' },
   { id: 'browser', label: 'Browser', group: 'Tools', page: 'browser', icon: 'browser', keywords: 'grants site web interactive cookies import login 浏览器 权限 网站 导入 登录' },
   { id: 'web-search', label: 'Web search', group: 'Tools', page: 'web-search', icon: 'web-search', keywords: 'web search fetch provider billing deepseek search api credential 联网搜索 网页搜索 搜索引擎 抓取 计费 凭据' },

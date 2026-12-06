@@ -13,7 +13,23 @@ AgentTeam 的知乎能力走知乎开放平台官方命令行工具 `zhihu-cli`�
 
 ## 安装
 
-官方 Skill 包地址：
+仓库里**不放二进制**（Windows 版解压后 7.79MB，且平台相关）。三种安装方式，任选其一：
+
+**1. 跑装环境（推荐，首次配置时自动完成）**
+
+```powershell
+python 装环境.py
+```
+
+第 4 步会下载 `zhihu-cli` 并按 SHA-256 校验。**失败不影响启动**，后面仍可补装。
+
+**2. 在应用里点一下**
+
+打开 设置 → 知乎 → 「运行环境」，未安装时点「下载并安装」。
+
+**3. 手动（离线或其它平台）**
+
+下载官方 Skill 包：
 
 ```
 https://developer-cdn.zhihu.com/zhihu-cli/releases/stable/skill/zhihu-cli-skill.zip
@@ -51,6 +67,15 @@ setup 会从官方 HTTPS manifest 下载当前平台的二进制，并校验：
 ```
 
 也可以用环境变量 `ZHIHU_CLI_HOME` 指到别处。
+
+### 自动安装的校验
+
+`wda/zhihu_install.py` 从官方 manifest 读取版本、体积与 SHA-256，逐项核对后才落盘：
+
+- manifest 地址：`https://developer-cdn.zhihu.com/zhihu-cli/releases/stable/manifest.json`
+- 只接受 HTTPS；明文 HTTP 直接拒绝
+- 体积或 SHA-256 不符即中止，并删除临时文件，不留半个安装
+- 只装 manifest 指向的当前版本，不猜历史版本的地址
 
 ## 配置凭证
 

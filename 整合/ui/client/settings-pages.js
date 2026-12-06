@@ -2,7 +2,7 @@
 // unit tests. The desktop Vite build aliases this module to `ui/src/settings-pages-lazy.js`
 // so each Settings page loads on demand when navigated to.
 export { AboutPage } from './about.js'
-export { ApiPage } from './api-page.js'
+export { ZhihuPage } from './zhihu-page.js'
 export { AppearancePage } from './appearance-page.js'
 export { BotModelsPage } from './bot-models-page.js'
 export { BotSettingsForm } from './bot-settings.js'

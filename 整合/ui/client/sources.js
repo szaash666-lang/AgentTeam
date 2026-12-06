@@ -67,7 +67,7 @@ function shareByIdList(nextList, prevList, prevById) {
 const SHARED_ROSTER_FIELDS = [
   'mainBotIds', 'sections', 'prefs', 'models', 'exchangeTurns', 'questions', 'views',
   'btwCards', 'sideChats', 'learning', 'learningSettled', 'secrets', 'secretStore',
-  'connectors', 'capabilities', 'capabilityStatuses', 'phone', 'api', 'secretRequests',
+  'connectors', 'capabilities', 'capabilityStatuses', 'phone', 'zhihu', 'secretRequests',
   'connectorRequests', 'mailRequests', 'imStatus', 'imVia', 'apiVia', 'memoryReviews',
   'plugins', 'inbox', 'botTails', 'releaseNotes', 'closedCards', 'imageLimits',
 ]

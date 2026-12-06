@@ -386,9 +386,8 @@ export const viaOf = (source, roster) => {
   if (typeof rpcId !== 'string') return undefined
   if (rpcId.startsWith('im:')) return rpcId.split(':')[1]
   if (rpcId.startsWith('api:')) {
-    const keyId = rpcId.split(':')[1]
-    const tokenName = roster?.api?.tokens?.find(item => item.keyId === keyId)?.name
-    return tokenName ? `api:${tokenName}` : 'api'
+    // 本地 API 网关（17830）从未实现，没有令牌名可查；只标出来源是 API。
+    return 'api'
   }
   return undefined
 }
@@ -448,7 +447,7 @@ function HostContent({ data, prepared, shown, folded, control, loadImage, render
     referenceLabels.length > 0 ? h('div', { className: 'bt-urefs' }, t('Referenced {labels}', { labels: referenceLabels.join(t(', ')) })) : null)
 }
 
-const USER_ROSTER_FIELDS = ['bots', 'byId', 'roomsById', 'imVia', 'apiVia', 'api']
+const USER_ROSTER_FIELDS = ['bots', 'byId', 'roomsById', 'imVia', 'apiVia', 'zhihu']
 
 // A sent message, or one that joined a running turn ("steering").
 export function UserMessageCell({ node, sessionId, useRoster, actions, renderMessageImages, openFile, openSkill, loadImage, renderFactorySlot }) {
