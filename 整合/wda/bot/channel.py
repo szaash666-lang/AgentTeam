@@ -12,6 +12,7 @@ from . import engine_api  # noqa: F401  登记副作用：界面那批端点的�
 from . import workflow_api  # noqa: F401  登记副作用：群聊工作台端点
 from .runtime import runtime
 from . import message_api
+from . import zhihu_api  # noqa: F401  登记副作用：设置→知乎的几个端点
 
 # 这次不开放的功能。
 #

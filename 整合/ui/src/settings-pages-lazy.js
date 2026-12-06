@@ -61,10 +61,10 @@ export const AboutPage = lazyPage(
   'AboutPage',
   { chunkPattern: /\/about(?:-[^/?#]+)?\.js(?:$|[?#])/i, styles: [['about', 'ABOUT_CSS']] },
 )
-export const ApiPage = lazyPage(
-  () => import('../client/api-page.js'),
-  'ApiPage',
-  { chunkPattern: /\/api-page(?:-[^/?#]+)?\.js(?:$|[?#])/i },
+export const ZhihuPage = lazyPage(
+  () => import('../client/zhihu-page.js'),
+  'ZhihuPage',
+  { chunkPattern: /\/zhihu-page(?:-[^/?#]+)?\.js(?:$|[?#])/i },
 )
 export const AppearancePage = lazyPage(
   () => import('../client/appearance-page.js'),

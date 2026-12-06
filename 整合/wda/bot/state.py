@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from threading import RLock
 from typing import Any
@@ -10,11 +11,14 @@ from typing import Any
 from ..config import get_config
 from ..device_skills import employee_snapshot
 from ..groups import absorb_replies, list_rooms
+from ..logging_setup import get_logger
 from ..overseas.defaults import ROOM_SESSION_KEY, ensure_default_team
 from ..session import get_sessions
 from ..workflows import list_workflows
 from . import presets
 from .store import read_json
+
+log = get_logger("bot.state")
 
 
 _REVISION_LOCK = RLock()
@@ -138,12 +142,35 @@ def build_state() -> dict[str, Any]:
         "speech": False,
         "telemetryPrompt": False,
         "releaseNotes": None,
-        "api": {"enabled": False, "tokens": []},
+        # 设置 → 知乎 的轻量状态。不含 secret 明文，只给界面判断显示哪种形态。
+        "zhihu": {"installed": False, "configured": False, "unreadable": False,
+                  "savedAt": 0, "tail": "", "environmentSet": False},
     }
     view.update(_blank())
     view["secrets"] = [item.get("name") for item in read_json("secrets.json", []) if item.get("name")]
+    view["zhihu"] = _zhihu_state()
     view["revision"] = _revision(view)
     return view
+
+
+def _zhihu_state() -> dict[str, Any]:
+    """设置 → 知乎 要显示的状态。读盘失败不影响整个 state。"""
+    try:
+        from .. import zhihu_cli, zhihu_store
+
+        state = zhihu_store.read_state()
+        return {
+            "installed": zhihu_cli.available(),
+            "configured": bool(state["configured"]),
+            "unreadable": bool(state["unreadable"]),
+            "savedAt": int(state["savedAt"] or 0),
+            "tail": str(state["tail"] or ""),
+            "environmentSet": bool(os.environ.get("ZHIHU_ACCESS_SECRET", "").strip()),
+        }
+    except Exception as exc:  # noqa: BLE001
+        log.warning("读取知乎配置状态失败：%s", exc)
+        return {"installed": False, "configured": False, "unreadable": False,
+                "savedAt": 0, "tail": "", "environmentSet": False}
 
 
 def _chief(sessions, cfg, default_ref: str, picked: dict[str, str]) -> dict[str, Any]:

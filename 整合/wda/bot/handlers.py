@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import time
 import urllib.request
 import uuid
@@ -1214,6 +1215,11 @@ def set_background(payload: dict) -> dict:
 
 
 def _plugin_rows() -> list[dict[str, Any]]:
+    """把内核的插件模型直接映射给界面。
+
+    只暴露 Plugin 数据类里真实存在的字段。DS-Bot 那套「槽位 / 工具前缀 /
+    可更新 / 需征得同意」在当前项目里没有对应实现，这里一律不编。
+    """
     from ..pluginstore import get_plugins
 
     rows = []
@@ -1222,8 +1228,16 @@ def _plugin_rows() -> list[dict[str, Any]]:
             "id": plugin.id,
             "name": plugin.name,
             "kind": str(getattr(plugin.kind, "value", plugin.kind)),
+            "description": plugin.description or "",
+            "version": plugin.version or "",
+            "author": plugin.author or "",
             "enabled": bool(plugin.on),
-            "description": plugin.description,
+            "builtin": bool(plugin.builtin),
+            # 关不关由它决定：内置能力不可关，内置技能与第三方可关。
+            "disableable": bool(plugin.user_disableable),
+            "triggers": list(plugin.triggers or []),
+            "permissions": list(plugin.permissions or []),
+            "path": str(plugin.path) if plugin.path else "",
         })
     return rows
 
@@ -1232,7 +1246,15 @@ def _plugin_rows() -> list[dict[str, Any]]:
 @endpoint("plugins-catalog-refresh")
 def plugins_list(_payload: dict) -> dict:
     plugins = _plugin_rows()
-    return {"available": True, "bundles": [], "plugins": plugins, "items": plugins}
+    # manager=False：没有插件市场管理器（远端下载、槽位、按 Bot 授权都没有）。
+    # 界面据此只显示上面这些真能做的事，不再走「先存配置再说」的空分支。
+    return {
+        "available": True,
+        "manager": False,
+        "bundles": [],
+        "plugins": plugins,
+        "items": plugins,
+    }
 
 
 @endpoint("plugins-toggle")
@@ -1271,7 +1293,180 @@ def plugins_install(payload: dict) -> dict:
     return result if isinstance(result, dict) else {"ok": True}
 
 
+def _mcp_servers() -> dict[str, Any]:
+    """从配置文件直接读 mcp.servers。
+
+    不走 ``get_config()``：那是进程级缓存，刚 ``save_config`` 完再读会拿到
+    旧值 —— 连续添加两个 server 时第二个会把第一个覆盖掉。
+    """
+    import yaml
+
+    try:
+        raw = yaml.safe_load(config_path().read_text(encoding="utf-8")) or {}
+    except (OSError, ValueError):
+        return {}
+    block = raw.get("mcp") if isinstance(raw, dict) else None
+    servers = block.get("servers") if isinstance(block, dict) else None
+    return dict(servers) if isinstance(servers, dict) else {}
+
+
+def _write_mcp_servers(servers: dict[str, Any]) -> tuple[bool, str]:
+    """把 mcp.servers 整体写成给定的内容（支持删除）。
+
+    >> 为什么不用 save_config <<
+    ``save_config`` 走 ``_deep_merge``：它只增不删。传一个「少了某个键」的
+    dict 并不会把那个键从文件里去掉 —— 卸载 MCP 会看着「成功」但配置没变。
+    所以这里直接读原文、只替换 ``mcp.servers``，其余字段原样保留，
+    再走 ``_validate_config`` 与 ``_atomic_write``，和 ``save_config`` 同一套安全步骤。
+    """
+    import yaml
+
+    from ..config import _atomic_write, _read_yaml_mapping, _validate_config
+
+    path = config_path()
+    try:
+        raw = _read_yaml_mapping(path)
+        block = raw.get("mcp")
+        if not isinstance(block, dict):
+            block = {}
+        block["servers"] = servers
+        raw["mcp"] = block
+        _validate_config(raw, apply_env=False)
+        _validate_config(raw)
+        payload = yaml.safe_dump(
+            raw, allow_unicode=True, sort_keys=False, default_flow_style=False
+        ).encode("utf-8")
+    except Exception:  # noqa: BLE001
+        return False, "写入前校验失败（内容已隐藏）"
+
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.exists():
+            _atomic_write(path.with_suffix(path.suffix + ".bak"), path.read_bytes())
+        _atomic_write(path, payload)
+    except Exception as exc:  # noqa: BLE001
+        return False, f"写入磁盘失败：{type(exc).__name__}"
+    return True, "已保存"
+
+
 @endpoint("plugins-remove")
+def plugins_remove(payload: dict) -> dict:
+    """卸载一个插件。内置只能停用；MCP 从配置移除；技能删目录。"""
+    from ..config import save_config
+    from ..pluginstore import get_plugins
+
+    plugin_id = str(_body(payload).get("id") or "")
+
+    # MCP 先单独处理：它的真相在配置文件的 servers 里，不依赖插件列表缓存
+    # （刚添加的 server 还没进 manager 的进程内清单，靠列表查找会「没有这个插件」）。
+    if plugin_id.startswith("mcp."):
+        from ..mcp import get_manager
+
+        key = plugin_id.removeprefix("mcp.")
+        servers = _mcp_servers()
+        if key not in servers:
+            raise missing(f"配置里没有名为 {key} 的 MCP 服务")
+        servers.pop(key, None)
+        ok, note = _write_mcp_servers(servers)
+        if not ok:
+            raise invalid(f"移除 MCP 配置失败：{note}")
+        try:
+            get_manager().reload_changed()
+        except Exception as exc:  # noqa: BLE001
+            log.warning("MCP 重新加载失败（配置已保存）：%s", exc)
+        return {"ok": True, "plugins": _plugin_rows()}
+
+    store = get_plugins()
+    plugin = store.get(plugin_id)
+    if plugin is None:
+        raise missing("没有这个插件")
+
+    kind = str(getattr(plugin.kind, "value", plugin.kind))
+    if not plugin.user_disableable:
+        raise invalid("这是内置能力，关掉主流程就没有落点了；只能停用，不能卸载。")
+
+    # 技能：只允许删 技能/ 目录下的东西。路径不在那里的，说明是随包发的，
+    # 删了下次升级又回来，不如直接拒绝。
+    from ..config import SKILLS_DIR
+    from ..skills import _rmtree
+
+    path = getattr(plugin, "path", None)
+    if path is None:
+        raise invalid("这个插件没有可删除的目录")
+    try:
+        resolved = Path(path).resolve()
+        resolved.relative_to(Path(SKILLS_DIR).resolve())
+    except (OSError, ValueError):
+        raise invalid("只允许卸载 技能/ 目录下安装的插件") from None
+    if not resolved.is_dir():
+        raise invalid("插件目录已不存在")
+    _rmtree(resolved)
+    store.force_reload()
+    return {"ok": True, "plugins": _plugin_rows()}
+
+
+@endpoint("plugins-mcp-add")
+def plugins_mcp_add(payload: dict) -> dict:
+    """新增一个 MCP server。写进配置后让运行时重新读。"""
+    from ..config import save_config
+
+    body = _body(payload)
+    name = str(body.get("name") or "").strip()
+    if not name:
+        raise invalid("给这个 MCP 服务起个名字")
+    if not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", name):
+        raise invalid("名字只能用字母、数字、下划线、点和短横线")
+
+    servers = _mcp_servers()
+    if name in servers:
+        raise invalid(f"已经有一个叫 {name} 的 MCP 服务了")
+
+    transport = str(body.get("transport") or "stdio").strip().lower()
+    entry: dict[str, Any] = {"enabled": True}
+    if transport == "stdio":
+        command = str(body.get("command") or "").strip()
+        if not command:
+            raise invalid("stdio 方式必须填启动命令，例如 npx")
+        entry["command"] = command
+        raw_args = body.get("args")
+        if isinstance(raw_args, str):
+            args = [part for part in re.split(r"\s+", raw_args.strip()) if part]
+        elif isinstance(raw_args, list):
+            args = [str(x) for x in raw_args if str(x).strip()]
+        else:
+            args = []
+        if args:
+            entry["args"] = args
+    elif transport == "http":
+        url = str(body.get("url") or "").strip()
+        if not url.startswith(("http://", "https://")):
+            raise invalid("HTTP 方式必须填 http(s) 地址")
+        entry["url"] = url
+    else:
+        raise invalid("传输方式只支持 stdio 或 http")
+
+    env = body.get("env")
+    if isinstance(env, dict) and env:
+        entry["env"] = {str(k): str(v) for k, v in env.items()}
+    headers = body.get("headers")
+    if isinstance(headers, dict) and headers:
+        entry["headers"] = {str(k): str(v) for k, v in headers.items()}
+
+    servers[name] = entry
+    ok, note = _write_mcp_servers(servers)
+    if not ok:
+        raise invalid(f"写入配置失败：{note}")
+
+    from ..mcp import get_manager
+
+    try:
+        get_manager().reload_changed()
+    except Exception as exc:  # noqa: BLE001
+        log.warning("MCP 重新加载失败（配置已保存）：%s", exc)
+
+    return {"ok": True, "name": name, "plugins": _plugin_rows()}
+
+
 @endpoint("plugins-update")
 @endpoint("plugins-consent")
 @endpoint("plugins-slot-set")
@@ -1415,17 +1610,9 @@ def mail_sign_in_code(payload: dict) -> dict:
 
 
 def _secret_key():
-    from cryptography.fernet import Fernet
+    from ..secure_store import fernet
 
-    from .store import DIR
-
-    key_path = DIR / "密钥.key"
-    DIR.mkdir(parents=True, exist_ok=True)
-    if key_path.is_file():
-        return Fernet(key_path.read_bytes().strip())
-    key = Fernet.generate_key()
-    key_path.write_bytes(key)
-    return Fernet(key)
+    return fernet()
 
 
 @endpoint("secret-set")
@@ -1458,63 +1645,6 @@ def secret_delete(payload: dict) -> dict:
 @endpoint("secret-refresh-external")
 def secret_ack(_payload: dict) -> dict:
     return {"ok": True, "items": [item.get("name") for item in read_json("secrets.json", [])]}
-
-
-@endpoint("api-set")
-def api_set(payload: dict) -> dict:
-    settings = read_json("api.json", {"enabled": False})
-    if not isinstance(settings, dict):
-        settings = {"enabled": False}
-    settings.update({key: value for key, value in _body(payload).items() if key != "tokens"})
-    write_json("api.json", settings)
-    return settings
-
-
-@endpoint("api-token-create")
-def api_token_create(payload: dict) -> dict:
-    body = _body(payload)
-    settings = read_json("api.json", {"enabled": True, "tokens": []})
-    if not isinstance(settings, dict):
-        settings = {"enabled": True, "tokens": []}
-    tokens = settings.get("tokens") if isinstance(settings.get("tokens"), list) else []
-    token = "at_" + uuid.uuid4().hex
-    row = {"keyId": uuid.uuid4().hex[:8], "name": str(body.get("name") or "token"), "token": token}
-    tokens.append({"keyId": row["keyId"], "name": row["name"], "hash": token})
-    settings["tokens"] = tokens
-    settings["enabled"] = True
-    write_json("api.json", settings)
-    return row
-
-
-@endpoint("api-token-update")
-def api_token_update(payload: dict) -> dict:
-    body = _body(payload)
-    settings = read_json("api.json", {"tokens": []})
-    for item in settings.get("tokens") or []:
-        if item.get("keyId") == body.get("keyId"):
-            item.update({key: value for key, value in body.items() if key != "keyId"})
-    write_json("api.json", settings)
-    return {"ok": True}
-
-
-@endpoint("api-token-revoke")
-def api_token_revoke(payload: dict) -> dict:
-    key_id = str(_body(payload).get("keyId") or "")
-    settings = read_json("api.json", {"tokens": []})
-    settings["tokens"] = [item for item in settings.get("tokens") or [] if item.get("keyId") != key_id]
-    write_json("api.json", settings)
-    return {"ok": True}
-
-
-@endpoint("api-audit")
-def api_audit(_payload: dict) -> dict:
-    return {"items": read_json("api-audit.json", [])}
-
-
-@endpoint("api-audit-clear")
-def api_audit_clear(_payload: dict) -> dict:
-    write_json("api-audit.json", [])
-    return {"ok": True}
 
 
 def _workspace_root() -> Path:
