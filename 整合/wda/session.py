@@ -68,6 +68,7 @@ class SessionState:
     compactions: int = 0
     #: 本次会话累计消耗的 token（含输入输出）
     tokens_used: int = 0
+    message_sequence: int = 0
     #: 当前会话绑定的数字员工。服务端持久化，避免页面刷新/重连后
     #: 只恢复模式却丢掉岗位权限，进而静默降级成普通全权限对话。
     employee_id: str = ""
@@ -136,6 +137,7 @@ class SessionState:
             "context_file": self.context_file,
             "compactions": self.compactions,
             "tokens_used": self.tokens_used,
+            "message_sequence": self.message_sequence,
             "employee_id": self.employee_id,
         }
 
@@ -160,18 +162,31 @@ class SessionState:
             if (isinstance(last, dict) and last.get("role") == "user"
                     and last.get("content") == text):
                 return
-        self.history.append({"role": "user", "content": text})
+        self.ensure_message_sequences()
+        self.history.append({"role": "user", "content": text, "_seq": self.message_sequence})
+        self.message_sequence += 1
 
     def add_assistant(self, text: str) -> None:
         if text:
             # 太长的回复（比如文件清单）截断后再入历史，避免撑爆 context
-            self.history.append({"role": "assistant", "content": text[:1500]})
+            self.ensure_message_sequences()
+            self.history.append({"role": "assistant", "content": text[:1500], "_seq": self.message_sequence})
+            self.message_sequence += 1
+
+    def ensure_message_sequences(self) -> None:
+        for item in self.history:
+            if not isinstance(item.get("_seq"), int):
+                item["_seq"] = self.message_sequence
+            self.message_sequence = max(self.message_sequence, item["_seq"] + 1)
+
+    def model_history(self) -> list[dict[str, str]]:
+        return [{"role": item["role"], "content": item.get("content", "")} for item in self.history]
 
     def messages(self, system: str, extra: list[dict] | None = None) -> list[dict]:
         msgs: list[dict] = [{"role": "system", "content": system}]
         if extra:
             msgs.extend(extra)
-        msgs.extend(self.history)
+        msgs.extend(self.model_history())
         return msgs
 
     # ------------------------------------------------------ 模式
@@ -406,7 +421,7 @@ def _load_persisted(key: str) -> SessionState:
         st.trace_ids = [str(x) for x in (data.get("trace_ids") or [])][:200]
         for m in (data.get("history") or [])[-HISTORY_TURNS * 2:]:
             if isinstance(m, dict) and m.get("role") in ("user", "assistant"):
-                st.history.append({"role": m["role"], "content": str(m.get("content") or "")})
+                st.history.append({"role": m["role"], "content": str(m.get("content") or ""), **({"_seq": m["_seq"]} if isinstance(m.get("_seq"), int) else {})})
         st.last_files = [str(x) for x in (data.get("last_files") or [])][:20]
         st.context_file = str(data.get("context_file") or "")
         st.employee_id = str(data.get("employee_id") or "").strip()
@@ -418,6 +433,8 @@ def _load_persisted(key: str) -> SessionState:
         st.last_active = float(data.get("last_active") or st.last_active)
         st.compactions = int(data.get("compactions") or 0)
         st.tokens_used = int(data.get("tokens_used") or 0)
+        st.message_sequence = int(data.get("message_sequence") or 0)
+        st.ensure_message_sequences()
         st.turns = int(data.get("turns") or 0)
     except Exception as exc:  # noqa: BLE001
         log.debug("会话恢复失败（当新会话用）：%s", exc)

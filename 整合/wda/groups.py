@@ -158,6 +158,8 @@ def absorb_replies(room_id: str, history: list[Any]) -> dict[str, Any] | None:
         seen = int(room.get("reply_count") or 0)
         if seen > len(assistants):
             seen = len(assistants)
+        if seen == len(assistants):
+            return room
         for item in assistants[seen:]:
             room.setdefault("messages", []).append({
                 "id": uuid.uuid4().hex[:12],
@@ -188,3 +190,18 @@ def mentioned(text: str, employees: list[dict[str, Any]]) -> list[dict[str, Any]
             seen.add(eid)
             found.append(item)
     return found
+
+
+def remove_message(room_id: str, message_id: str) -> bool:
+    with _LOCK:
+        room = get_room(room_id)
+        if room is None or not message_id:
+            return False
+        previous = room.get("messages", [])
+        remaining = [item for item in previous if item.get("id") != message_id]
+        if len(previous) == len(remaining):
+            return False
+        room["messages"] = remaining
+        room["updated_at"] = time.time()
+        _write(room)
+        return True

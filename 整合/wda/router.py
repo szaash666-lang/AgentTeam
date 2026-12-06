@@ -271,8 +271,11 @@ def route_by_rules(text: str) -> RouteDecision | None:
     return RouteDecision(Mode(top_mode), conf, "关键词命中", scores=scores, source="rule")
 
 
-async def route(text: str, history: list[dict] | None = None) -> RouteDecision:
+async def route(text: str, history: list[dict] | None = None, *, employee_id: str = '') -> RouteDecision:
     """对外主入口：规则 -> AI -> 默认。"""
+    from .overseas.team import BY_ID
+    if employee_id in BY_ID and not (text or '').lstrip().startswith(('/', '／')):
+        return RouteDecision(Mode.CHAT, 1.0, '出海岗位工具链', source='employee')
     decision = route_by_rules(text)
     if decision is not None:
         log.debug("路由(规则) %s", decision.explain())

@@ -1,3 +1,4 @@
+import { DeletableMessage } from '../src/message-delete.js'
 import { createElement as h, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { MarkdownText, writeClipboard } from './dsh-primitives.js'
@@ -1411,7 +1412,8 @@ export function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, c
     const out = []
     if (showNew) out.push(h(NewDivider, { key: `${key}:new` }))
     if (pause) out.push(h('div', { key: `${key}:clock`, className: 'bt-time-sep', role: 'separator' }, clockLabel(row.time)))
-    out.push(shown)
+    out.push(clock && row.id && ['user', 'post'].includes(row.kind) && !roster?.readOnly
+      ? h(DeletableMessage, { key, roomId: sessionId, messageId: row.id }, shown) : shown)
     return out
   })
 }

@@ -60,9 +60,11 @@ def install_streams(app) -> None:
                     yield _event("error", {"code": "bot/not-found", "message": "没有这个会话"})
                     yield _event("end", {})
                     return
+                selected.ensure_message_sequences()
                 history = list(selected.history)
                 signature = "\n".join(f"{item.get('role')}:{item.get('content')}" for item in history)
                 if signature != seen:
+                    get_sessions().save(selected.key)
                     seen = signature
                     yield _event("frame", _history_frames(selected.key, history, selected.created_at))
                 await asyncio.sleep(1.2)

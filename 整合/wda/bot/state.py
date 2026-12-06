@@ -9,7 +9,8 @@ from typing import Any
 
 from ..config import get_config
 from ..device_skills import employee_snapshot
-from ..groups import list_rooms
+from ..overseas.team import BY_ID as OVERSEAS_TEAM
+from ..groups import list_rooms, absorb_replies
 from ..session import get_sessions
 from ..workflows import list_workflows
 from . import presets
@@ -92,6 +93,9 @@ def build_state() -> dict[str, Any]:
         bots.append(_employee_bot(item, sessions, default_ref, picked, chosen_presets))
     rooms = []
     for room in list_rooms():
+        selected = get_sessions().find(str(room.get("session_key") or ""))
+        if selected is not None:
+            room = absorb_replies(room["id"], list(selected.history)) or room
         rooms.append({
             "id": room.get("id"),
             "name": room.get("name") or "群聊",
@@ -148,9 +152,10 @@ def _chief(sessions, cfg, default_ref: str, picked: dict[str, str]) -> dict[str,
         sessions.append(active)
     return {
         "id": "chief",
-        "name": "Chief",
+        "name": "出海主管",
         "main": True,
-        "role": "主管",
+        "role": "出海统筹",
+        "entries": ["原稿与目标", "市场进度", "待确认交付"],
         "sessionId": active.key,
         "parts": [],
         "model": picked.get("chief") or default_ref,
@@ -173,6 +178,7 @@ def _employee_bot(item: dict, sessions, default_ref: str, picked: dict[str, str]
         "name": item.get("name") or item.get("id"),
         "role": item.get("role") or "",
         "duty": item.get("duty") or "",
+        "entries": (OVERSEAS_TEAM.get(item.get("id")) or {}).get("entries", []),
         "enabled": item.get("enabled") is not False,
         "sessionId": bound.key,
         "parts": [],

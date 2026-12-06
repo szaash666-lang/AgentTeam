@@ -208,7 +208,7 @@ class OfficeMode:
             context = f"  - 用户当前指向：{target}\n" + context
 
         plan = await runner.plan(
-            text, list(ctx.session.history), context,
+            text, ctx.session.model_history(), context,
             uid=ctx.uid, employee_id=employee_id,
         )
 

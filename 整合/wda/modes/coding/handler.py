@@ -271,7 +271,7 @@ class CodingMode:
                 res = await engine.resume_saved()
             else:
                 res = (await engine.run_tool(call) if direct is not None
-                       else await engine.run(text, list(ctx.session.history)))
+                       else await engine.run(text, ctx.session.model_history()))
         except asyncio.CancelledError:
             message = await self._interrupted_message(engine)
             await self._cleanup_entry(session_key, entry)

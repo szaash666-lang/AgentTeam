@@ -61,6 +61,10 @@ class PostizError(RuntimeError):
     """可以安全展示给用户的 Postiz 错误。"""
 
 
+class PostizSubmissionUnknown(PostizError):
+    pass
+
+
 class PostizClient:
     """Postiz Public API 的同步客户端。
 
@@ -310,7 +314,7 @@ class PostizClient:
         body = self._request("POST", "/posts", json=payload)
         post_id = _post_id(body, integration["id"])
         if not post_id:
-            raise PostizError("Postiz 的发布响应没有 postId")
+            raise PostizSubmissionUnknown("Postiz 的发布响应没有 postId，请先核对平台记录")
         return {
             "status": "已发出",
             "error": "",
@@ -421,6 +425,7 @@ class PostizClient:
 
     def _request(self, method: str, path: str, **kwargs: Any) -> Any:
         self._require_ready()
+        uncertain = PostizSubmissionUnknown if method.upper() == "POST" and path == "/posts" else PostizError
         headers = dict(kwargs.pop("headers", {}) or {})
         headers["Authorization"] = self.api_key
         try:
@@ -432,17 +437,18 @@ class PostizClient:
                 **kwargs,
             )
         except httpx.TimeoutException:
-            raise PostizError("Postiz 请求超时，平台没有被标记为发布成功") from None
+            raise uncertain("Postiz 请求超时，平台没有被标记为发布成功") from None
         except httpx.HTTPError as exc:
-            raise PostizError(f"Postiz 网络错误：{type(exc).__name__}") from None
+            raise uncertain(f"Postiz 网络错误：{type(exc).__name__}") from None
         if response.status_code >= 400:
             detail = _response_detail(response, self.api_key)
             suffix = f"：{detail}" if detail else ""
-            raise PostizError(f"Postiz HTTP {response.status_code}{suffix}")
+            error_type = uncertain if response.status_code >= 500 else PostizError
+            raise error_type(f"Postiz HTTP {response.status_code}{suffix}")
         try:
             return response.json()
         except (json.JSONDecodeError, ValueError):
-            raise PostizError("Postiz 返回了无法解析的响应") from None
+            raise uncertain("Postiz 返回了无法解析的响应") from None
 
 
 def publish_result(
@@ -452,11 +458,13 @@ def publish_result(
 
     try:
         return client.publish(platform, pack)
+    except PostizSubmissionUnknown as exc:
+        return {"status": "发布结果未知", "error": str(exc), "external_id": ""}
     except PostizError as exc:
         return {"status": "失败", "error": str(exc), "external_id": ""}
     except Exception as exc:  # noqa: BLE001 - 不让单个平台中断其它平台
         return {
-            "status": "失败",
+            "status": "发布结果未知",
             "error": f"Postiz 未预期错误：{type(exc).__name__}",
             "external_id": "",
         }

@@ -97,7 +97,7 @@ def review_source(text: str, brand_bans: list[str], model=None) -> Review:
             for word in words:
                 if word in sentence:
                     hits.append(Hit(sentence, risk, "建议改", f"句子里有{risk}"))
-    hard = any(hit.level == "硬拦截" for hit in hits)
+    hard = any(hit.level == "硬拦截" for hit in hits) or bool(parsed and parsed.stop)
     return Review(stop=hard, reason="硬拦截" if hard else "", hits=hits)
 
 
@@ -113,5 +113,5 @@ def review_local(market: str, text: str, hard_phrases: list[str], *, layout: str
         for phrase in hard_phrases:
             if phrase and phrase in sentence:
                 hits.append(Hit(sentence, "当地规则", "硬拦截", f"命中当地规则：{phrase}", market))
-    hard = any(hit.level == "硬拦截" for hit in hits)
+    hard = any(hit.level == "硬拦截" for hit in hits) or bool(parsed and parsed.stop)
     return Review(stop=hard, reason="硬拦截" if hard else "", hits=hits, layout=layout)

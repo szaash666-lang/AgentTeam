@@ -247,42 +247,20 @@ DEVICE_CATALOG: dict[str, dict[str, Any]] = {
 #: 只在这里写一遍，用户改这张表就是改协作方式，模型改不了。
 #:
 #: 一个板块一个负责人（1:1）：出问题时「找对应的板块」才有唯一答案。
+from .overseas.team import TEAM, RULES
+
 EMPLOYEE_DOMAINS: list[dict[str, Any]] = [
-    {"id": "info", "name": "信息搜集与核验",
-     "duty": "查资料、核对出处，各路结论冲突时原样说出来",
-     "employee_id": "skill_specialist", "employee_name": "信息核验专员",
-     "role": "信息搜集与核验", "tool_policy": "skills"},
-    {"id": "data", "name": "数据与表格",
-     "duty": "读数、算账、汇总，产出表格与图表",
-     "employee_id": "spreadsheet_specialist", "employee_name": "表格专员",
-     "role": "Excel 处理", "tool_policy": "office"},
-    {"id": "doc", "name": "文档与演示",
-     "duty": "成文、排版、按模板出文档与演示",
-     "employee_id": "document_specialist", "employee_name": "文稿专员",
-     "role": "PPT 处理", "tool_policy": "office"},
-    {"id": "code", "name": "代码与自动化",
-     "duty": "读懂仓库、修改代码并自己跑验证",
-     "employee_id": "code_engineer", "employee_name": "代码工程师",
-     "role": "代码能力", "tool_policy": "coding"},
-    {"id": "desktop", "name": "系统操作与桌面",
-     "duty": "操作窗口、截屏、键鼠和程序",
-     "employee_id": "desktop_operator", "employee_name": "桌面操作员",
-     "role": "系统控制", "tool_policy": "desktop"},
-    {"id": "dispatch", "name": "对外沟通与调度",
-     "duty": "把结论转成待办、发送与定时跟进",
-     "employee_id": "quick_commands", "employee_name": "快捷调度",
-     "role": "指令与跟进", "tool_policy": "command"},
+    {"id": item["domain"], "name": item["role"], "employee_id": item["id"],
+     "employee_name": item["name"], "role": item["role"], "duty": item["duty"],
+     "tool_policy": item["tool_policy"]} for item in TEAM
 ]
-
 DOMAIN_IDS: frozenset[str] = frozenset(d["id"] for d in EMPLOYEE_DOMAINS)
-
 DEFAULT_EMPLOYEES: list[dict[str, Any]] = [
-    {"id": d["employee_id"], "name": d["employee_name"], "role": d["role"],
-     "duty": d["duty"], "domain": d["id"], "skill_ids": [], "mcp_tools": [],
-     "plugin_ids": [], "system_prompt": "", "tags": [], "preset_id": "",
-     "workflow": [], "quality_checks": [], "deliverables": "",
-     "category": "内置岗位", "scenario": "通用", "tool_policy": d["tool_policy"]}
-    for d in EMPLOYEE_DOMAINS
+    {**{key: value for key, value in item.items() if key != "entries"},
+     "skill_ids": [], "mcp_tools": [], "plugin_ids": [], "tags": ["内容出海"],
+     "preset_id": "", "workflow": item["entries"], "quality_checks": [RULES],
+     "deliverables": "真实交付与阻塞说明", "category": "内置岗位", "scenario": "内容出海"}
+    for item in TEAM
 ]
 
 
@@ -748,6 +726,21 @@ def _normalize_employee_state(value: Any) -> dict[str, Any]:
     """兼容旧版 items JSON，并保留自定义员工以便快照诊断。"""
     state = _default_state()
     items = _employee_items_from_json(value)
+    old_names = {"信息核验专员", "表格专员", "文稿专员", "代码工程师", "桌面操作员", "快捷调度"}
+    defaults = {item["id"]: item for item in DEFAULT_EMPLOYEES}
+    migrated = []
+    for raw in items:
+        if isinstance(raw, dict):
+            raw = dict(raw)
+            if raw.get("id") in defaults and raw.get("name") in old_names:
+                baseline = defaults[raw["id"]]
+                raw.update({key: baseline[key] for key in ("name", "role", "duty", "tool_policy", "system_prompt", "workflow", "quality_checks", "deliverables", "category", "scenario")})
+            elif str(raw.get("id", "")).startswith("overseas_"):
+                from .staff_migration import LEGACY_IDS
+                if raw.get("id") in LEGACY_IDS:
+                    raw["enabled"] = False
+        migrated.append(raw)
+    items = migrated
     by_id = {item["id"]: item for item in state["items"]}
     default_ids = set(by_id)
     seen_ids: set[str] = set()

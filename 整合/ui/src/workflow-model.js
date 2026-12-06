@@ -20,7 +20,7 @@ export function newNode(kind, index = 0) {
 }
 
 export const TEMPLATES = [
-  { id: 'content', name: '出海内容生产', caption: '洞察 → 创作 → 审核 → 交付', icon: '✦', count: 6 },
+  { id: 'content', name: '出海内容生产', caption: '审核 → 本土化 → 改编 → 成片 → 确认 → 发布 → 复盘', icon: '✦', count: 8 },
   { id: 'research', name: '市场研究与决策', caption: '多角度研究，汇总形成建议', icon: '◎', count: 4 },
   { id: 'review', name: '团队交付与审核', caption: '人工交接与审批，可直接试跑', icon: '✓', count: 3 },
 ]
@@ -28,12 +28,14 @@ export const TEMPLATES = [
 export function template(id = 'content', roomId = '') {
   const definitions = {
     content: [
-      ['agent', '市场与受众洞察', '明确目标市场、用户画像和选题方向；提供资料来源。', [], 40, 200],
-      ['agent', '文案与本地化', '根据洞察产出适配目标市场的文案，标注语言和渠道。', [0], 360, 65],
-      ['agent', '视觉创意方案', '根据洞察整理视觉方向、素材需求与制作说明。', [0], 360, 330],
-      ['review', '品牌与内容审核', '检查事实、品牌表达及交付完整性。通过后再继续。', [1, 2], 680, 200],
-      ['agent', '汇总交付包', '汇总已审核内容，给出可执行的发布清单。不直接对外发布。', [3], 1000, 200],
-      ['handoff', '团队接收与发布', '由负责发布的同事接收交付包，完成后提交链接或交付说明。', [4], 1320, 200],
+      ['agent', '源稿审核', '审核中文原稿并逐条指回原句。源稿红灯时停止整篇，不做市场扩展与生成。', [], 40, 200],
+      ['agent', '九市场本土化', '源稿通过后按市场分别改写，输出原句、改后、改变内容；本土化失败不进入当地审核。', [0], 360, 200],
+      ['agent', '当地文本审核', '逐市场审核；红灯只冻结对应市场。未审核通过的内容不能生成或发布。', [1], 680, 200],
+      ['agent', '图文与视频改编', '为通过审核的市场准备图文卡片与短视频分镜；空分镜与X正文超限停在改编。', [2], 1000, 200],
+      ['agent', '方舟成片制作', '按审核通过的卡片与分镜生成媒体，记录任务号与成片版本。失败或超时不能进入待确认。', [3], 1320, 200],
+      ['review', '逐市场与容器确认', '核对一个市场×一种容器×当前成片版本。改稿重生成后需重新确认。此步骤不替代发布接口的安全闸门。', [4], 1640, 200],
+      ['agent', '平台运营', '整理对应平台发布稿，经安全闸门人工确认后才发布；只重试失败平台，不重复发布成功项。', [5], 1960, 200],
+      ['agent', '增长复盘', '只读取已发布内容到期的24/72小时数据，无涨粉数据不作沿用判断。下一篇只形成草稿，不自动发布。', [6], 2280, 200],
     ],
     research: [
       ['agent', '竞品研究', '研究竞品定位、价格与渠道，保留资料来源。', [], 50, 70],
@@ -51,6 +53,7 @@ export function template(id = 'content', roomId = '') {
   const rows = definitions[chosen.id]
   const nodes = rows.map(([kind, name, instruction, , x, y], index) => ({
     ...newNode(kind, index), name, instruction, position: { x, y },
+    assignee: chosen.id === 'content' ? ['skill_specialist', 'document_specialist', 'skill_specialist', 'code_engineer', 'desktop_operator', '', 'quick_commands', 'spreadsheet_specialist'][index] : '',
     acceptance: kind === 'review' ? '审核人明确确认通过，并记录意见。' : '交付内容完整，可追溯、可复用。',
   }))
   rows.forEach((row, index) => { nodes[index].depends = row[3].map(dependency => nodes[dependency].id) })

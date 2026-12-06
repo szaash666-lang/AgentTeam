@@ -11,6 +11,7 @@ from .handlers import HANDLERS  # noqa: F401  登记副作用
 from . import engine_api  # noqa: F401  登记副作用：界面那批端点的落点
 from . import workflow_api  # noqa: F401  登记副作用：群聊工作台端点
 from .runtime import runtime
+from . import message_api
 
 # 这次不开放的功能。
 #

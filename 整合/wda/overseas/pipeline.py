@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import uuid
 from pathlib import Path
 from typing import Any
@@ -240,44 +241,55 @@ class Pipeline:
             return {"ok": False, "error": "不能确认", "published": False}
         if _digest(cut["assets"]) != params["asset_digest"]:
             return {"ok": False, "error": "成片版本已变", "published": False}
-        published = False
+        cut["confirmations"].append({
+            "who": params.get("who") or "", "piece_id": piece["id"],
+            "market": market, "container": container, "revision": cut["revision"],
+            "asset_digest": params["asset_digest"], "result": "确认",
+        })
+        self.save(piece)
+        return self._publish_deliveries(piece, cut, retry=False)
+
+    def retry_failed(self, piece, market, container):
+        cut = piece["cuts"][_key(market, container)]
+        approved = any(item.get("result") == "确认" and item.get("revision") == cut["revision"]
+                       and item.get("asset_digest") == _digest(cut["assets"])
+                       for item in cut["confirmations"])
+        if not approved or cut["state"] not in ("已发布", "平台失败", "发布结果未知"):
+            return {"ok": False, "error": "当前成片没有有效确认，不能重试"}
+        return self._publish_deliveries(piece, cut, retry=True)
+
+    def _publish_deliveries(self, piece, cut, *, retry):
         for delivery in cut["deliveries"]:
-            if delivery["status"] == "此容器不发布":
+            if delivery["status"] != ("失败" if retry else "待发"):
                 continue
             delivery["owner"] = owner(PLATFORM_TASK[delivery["platform"]])
-            result = self.publishers[delivery["platform"]].publish(delivery["pack"])
-            delivery["status"] = result["status"]
-            delivery["error"] = result.get("error") or ""
-            delivery["external_id"] = result.get("external_id") or ""
-            delivery["published_at"] = result.get("published_at")
-            delivery["provider"] = result.get("provider") or ""
-            delivery["integration_id"] = result.get("integration_id") or ""
-            if result["status"] == "已发出":
-                published = True
-        failed = [item for item in cut["deliveries"] if item["status"] == "失败"]
-        issued = [item for item in cut["deliveries"] if item["status"] == "已发出"]
-        if issued:
-            cut["state"] = "已发布"
-        elif failed:
-            cut["state"] = "平台失败"
-        cut["confirmations"].append({
-            "who": params.get("who") or "",
-            "piece_id": piece["id"],
-            "market": market,
-            "container": container,
-            "revision": cut["revision"],
-            "asset_digest": params["asset_digest"],
-            "result": "确认",
-        })
+            delivery["status"] = "提交中"
+            self.save(piece)
+            try:
+                result = self.publishers[delivery["platform"]].publish(delivery["pack"])
+                delivery.update(status=result["status"], error=result.get("error") or "",
+                                external_id=result.get("external_id") or "", published_at=result.get("published_at"),
+                                provider=result.get("provider") or "", integration_id=result.get("integration_id") or "")
+            except Exception as error:
+                delivery.update(status="发布结果未知", error=str(error)[:300])
+            self.save(piece)
+        issued = any(item["status"] == "已发出" for item in cut["deliveries"])
+        unknown = any(item["status"] in ("提交中", "发布结果未知") for item in cut["deliveries"])
+        cut["state"] = "发布结果未知" if unknown else "已发布" if issued else "平台失败"
         self._remember_workflow(piece)
         self.save(piece)
-        return {"ok": True, "published": published, "state": cut["state"]}
+        return {"ok": True, "published": issued, "state": cut["state"], "deliveries": cut["deliveries"]}
 
     def save(self, piece: dict) -> None:
         folder = self.asset_dir / "pieces"
         folder.mkdir(parents=True, exist_ok=True)
         path = folder / f"{piece['id']}.json"
-        path.write_text(json.dumps(piece, ensure_ascii=False, indent=2), encoding="utf-8")
+        temporary = path.with_suffix(f".{uuid.uuid4().hex}.tmp")
+        try:
+            temporary.write_text(json.dumps(piece, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
 
     def load(self, piece_id: str) -> dict:
         path = self.asset_dir / "pieces" / f"{piece_id}.json"
@@ -289,18 +301,15 @@ class Pipeline:
 
             save_workflow({
                 "name": "内容出海",
+                "id": f"overseas-{piece['id']}",
                 "steps": [
-                    {"no": 1, "title": "源稿审核", "board": "source-review", "employee": person("source_review")["name"]},
-                    {"no": 2, "title": "本土化", "board": "localize", "employee": person("localize")["name"]},
-                    {"no": 3, "title": "当地审核", "board": "local-review", "employee": person("local_review")["name"]},
-                    {"no": 4, "title": "图文改编", "board": "image", "employee": person("image")["name"]},
-                    {"no": 5, "title": "短视频改编", "board": "video", "employee": person("video")["name"]},
-                    {"no": 6, "title": "成片制作", "board": "render", "employee": person("render")["name"]},
-                    {"no": 7, "title": "YouTube 宣发", "board": "youtube", "employee": person("youtube")["name"]},
-                    {"no": 8, "title": "TikTok 宣发", "board": "tiktok", "employee": person("tiktok")["name"]},
-                    {"no": 9, "title": "Instagram 宣发", "board": "instagram", "employee": person("instagram")["name"]},
-                    {"no": 10, "title": "X 宣发", "board": "x", "employee": person("x")["name"]},
-                    {"no": 11, "title": "数据分析", "board": "analyst", "employee": person("analyst")["name"]},
+                    {"no": 1, "title": "源稿审核", "board": "info", "employee": person("source_review")["name"]},
+                    {"no": 2, "title": "九市场本土化", "board": "doc", "employee": person("localize")["name"], "depends": [1]},
+                    {"no": 3, "title": "当地审核", "board": "info", "employee": person("local_review")["name"], "depends": [2]},
+                    {"no": 4, "title": "图文与视频改编", "board": "code", "employee": person("image")["name"], "depends": [3]},
+                    {"no": 5, "title": "成片制作", "board": "desktop", "employee": person("render")["name"], "depends": [4]},
+                    {"no": 6, "title": "人工确认后四平台发布", "board": "dispatch", "employee": person("x")["name"], "depends": [5], "acceptance": ["按市场×容器×成片版本重新申请人工确认，不复用旧授权"]},
+                    {"no": 7, "title": "数据分析与下一篇草稿", "board": "data", "employee": person("analyst")["name"], "depends": [6]},
                 ],
             })
         except Exception:
@@ -312,7 +321,7 @@ def wants_overseas(text: str) -> bool:
     return stripped.startswith("出海") or stripped.startswith("这篇，出海")
 
 
-def maybe_handle_text(text: str, session_key: str, gate, employee_id: str = "") -> str | None:
+async def maybe_handle_text(text: str, session_key: str, gate, employee_id: str = "") -> str | None:
     if not wants_overseas(text):
         return None
     source = text.strip()
@@ -322,7 +331,13 @@ def maybe_handle_text(text: str, session_key: str, gate, employee_id: str = "") 
             source = rest.strip() or first
     ensure_registered()
     pipeline = Pipeline(gate=gate)
-    piece = pipeline.run(source)
+    if employee_id and employee_id != "chief":
+        return None
+    from .drafting import prepare
+    try:
+        piece = await prepare(source, pipeline=pipeline, session_key=session_key)
+    except ValueError as error:
+        return str(error)
     lines = summarize(piece)
     for market in dict.fromkeys(cut["market"] for cut in piece["cuts"].values()):
         for container in CONTAINERS:
@@ -343,11 +358,25 @@ def execute_pending(params: dict, *, employee_id: str = "") -> str:
     from ..security import get_gate
 
     pipeline = Pipeline(gate=get_gate())
-    piece = pipeline.load(str(params.get("piece_id") or ""))
-    result = pipeline.execute(piece, params, employee_id=employee_id)
+    from .tools import LOCK
+    with LOCK:
+        piece = pipeline.load(str(params.get("piece_id") or ""))
+        result = pipeline.execute(piece, params, employee_id=employee_id)
     if not result.get("ok"):
         return str(result.get("error") or "不能确认")
     return f"已处理 {params.get('market')} {params.get('container')}：{result.get('state')}"
+
+
+def reject_pending(params):
+    from .tools import LOCK
+    from .workspace import read_piece
+    with LOCK:
+        pipeline = Pipeline()
+        piece = read_piece(params.get("piece_id"))
+        cut = piece["cuts"][_key(params["market"], params["container"])]
+        if cut["revision"] == params["revision"] and cut["state"] == "待确认":
+            cut.update(state="改编", revision=cut["revision"] + 1, confirmations=[], error="用户退回改编")
+            pipeline.save(piece)
 
 
 def _blank_cut(market: str, container: str) -> dict:
