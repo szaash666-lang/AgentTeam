@@ -1,3 +1,4 @@
+import { ProjectTour } from './project-tour.js'
 import { Component, createElement as h, Fragment, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { maskOf } from '../client/characters.js'
@@ -905,6 +906,7 @@ export function App({ initialTeam } = {}) {
     'data-drawer-open': drawerOpen ? '' : undefined,
     'data-surface': surfaceMode,
   },
+  h(ProjectTour, { ready: rosterReady, actions }),
   drawerOpen ? h('div', { className: 'dsb-drawer-scrim', 'aria-hidden': true, onClick: () => closeDrawer({ restoreFocus: true }) }) : null,
   inClassicMode
     ? h(Fragment, null,

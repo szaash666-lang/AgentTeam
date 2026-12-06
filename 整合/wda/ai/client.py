@@ -725,6 +725,8 @@ class AIClient:
         #   3. 没有原生工具调用    -> 转成文本协议，而不是把请求打崩
         #   4. 温度超出合法区间    -> 夹到区间内（o 系列只认 1.0）
         profile = profile_for(model)
+        from .tool_names import encode_tool_names
+        messages, tools, original_tool_names = encode_tool_names(messages, tools)
         # 先裁超长工具回执再谈别的 —— 和 DSH 的 tool-result-pruner 同一个位置。
         messages = _prune_tool_outputs(messages)
         warnings = list(warnings)
@@ -961,6 +963,8 @@ class AIClient:
             if parsed_calls:
                 warnings.append("模型把工具调用写成文本，已按本次工具清单恢复。")
 
+        for call in parsed_calls:
+            call['name'] = original_tool_names.get(call['name'], call['name'])
         return ChatResult(
             text=strip_code_fence(text) if json_mode else text,
             model=data.get("model", model),

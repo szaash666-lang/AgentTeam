@@ -27,7 +27,9 @@ log = get_logger("preamble")
 def profile_block(uid: str) -> str:
     """档案块。坏掉就返回空串 —— 档案有问题不能拖垮对话。"""
     try:
-        return get_profile(uid).render()
+        from .overseas.prompts import RULES
+
+        return RULES + "\n" + get_profile(uid).render()
     except Exception as exc:  # noqa: BLE001
         log.warning("档案渲染失败：%s", exc)
         return ""
@@ -371,6 +373,10 @@ def system_parts(uid: str, text: str = "", *, with_code: bool = True,
 
     # 用户档案
     parts["sys_profile"] = profile_block(uid)
+    if not employee_id or employee_id == "chief":
+        from .overseas.prompts import CHIEF_PROMPT
+
+        parts["sys_profile"] = CHIEF_PROMPT + "\n" + parts["sys_profile"]
 
     # 板块协作说明 —— 板块工具没挂上时它是空串，这里也就没这一条
     parts["sys_domains"] = collab_block(employee_id)

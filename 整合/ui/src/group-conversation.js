@@ -118,7 +118,9 @@ export function GroupConversation({ room, roster, actions, children }) {
   }
   const useTemplate = id => {
     if (flow.nodes.length && !window.confirm('用模板替换当前分工？历史执行结果会保留。')) return
-    updateFlow({ ...template(id, room.id), id: flow.id, revision: flow.revision })
+    const chosen = template(id, room.id)
+    chosen.nodes = chosen.nodes.map(item => item.kind === 'agent' && !room.members.includes(item.assignee) ? { ...item, assignee: '' } : item)
+    updateFlow({ ...chosen, id: flow.id, revision: flow.revision })
     setSelected(null); setTemplateOpen(false); setTab('plan'); setLinkFrom('')
   }
   const add = kind => {

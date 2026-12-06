@@ -94,6 +94,24 @@ def person(task: str) -> dict[str, str]:
     return ROSTER[task]
 
 
+#: 出海岗位 id → 岗位定义。由 ROSTER 派生，供路由判据、工作台校验、
+#: 工具授权共用同一份真相，避免各处硬编码 id 列表。
+BY_EMPLOYEE: dict[str, dict[str, str]] = {item["id"]: item for item in ROSTER.values()}
+
+#: 任务 → 员工 id。工具授权按任务组分配权限时用它反查。
+TASK_OF_EMPLOYEE: dict[str, str] = {item["id"]: task for task, item in ROSTER.items()}
+
+
+def is_overseas_employee(employee_id: str) -> bool:
+    """这个 id 是不是出海岗位。空串和 chief 都不算。"""
+    return str(employee_id or "") in BY_EMPLOYEE
+
+
+def task_of(employee_id: str) -> str:
+    """出海岗位负责哪一类活。不是出海岗位返回空串。"""
+    return TASK_OF_EMPLOYEE.get(str(employee_id or ""), "")
+
+
 def owner(task: str) -> dict[str, str]:
     item = ROSTER[task]
     return {"id": item["id"], "name": item["name"], "task": task}

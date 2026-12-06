@@ -11,7 +11,7 @@ from .errors import invalid
 
 def roster():
     employees = employee_snapshot()
-    return [{"id": "chief", "name": "主管", "role": "协调与汇总"}] + [
+    return [{"id": "chief", "name": "出海主管", "role": "出海统筹"}] + [
         {"id": item["id"], "name": item.get("name", item["id"]), "role": item.get("role", "")}
         for item in employees.get("items", []) if item.get("enabled") and item.get("valid", True)
     ]

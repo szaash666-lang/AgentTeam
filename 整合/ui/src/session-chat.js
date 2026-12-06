@@ -6,6 +6,7 @@
 // compaction markers, Bot/schedule events, and failed turns (`FailureCell`).
 import { createElement as h, Fragment, memo, startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { call } from '../client/api.js'
+import { DeletableMessage } from './message-delete.js'
 import { BtwTurnTail } from '../client/btw.js'
 import { Bubbles, EarlierParts, NewDivider, PartLine, ThinkingRow, ToolCell, isBotTool, unseenSince } from '../client/cells.js'
 import { ChangesCard } from '../client/changes-card.js'
@@ -432,7 +433,12 @@ export function useSessionFollow({ sessionId, parent, mode, enabled, feed, readO
         const resyncing = data?.type === 'snapshot' && resyncRef.current
         let next
         let reloaded = false
-        if (resyncing) {
+        if (data?.type === 'snapshot' && data.authoritative) {
+          resyncRef.current = false
+          const incoming = new Set(data.records.map(record => record.event.seq))
+          reloaded = logRef.current.events.some(event => !incoming.has(event.seq))
+          next = applyFrame(logRef.current, data)
+        } else if (resyncing) {
           resyncRef.current = false
           const prev = logRef.current
           const opening = Array.isArray(data.records) ? data.records.map(record => record.event) : []
@@ -1495,7 +1501,7 @@ function renderTranscriptRows({
       }
     }
 
-    const node = h(SlotOutlet, {
+    const contentNode = h(SlotOutlet, {
       key: row.key,
       registry,
       name: CHAT_NODE_SLOT,
@@ -1504,6 +1510,9 @@ function renderTranscriptRows({
       props: { row, sessionId, bot, roster, actions, useUi },
       fallback: renderDefault,
     })
+
+    const node = ['user', 'assistant'].includes(row.kind) && !row.streaming && !readOnly && !parent
+      ? h(DeletableMessage, { key: row.key, sessionId, seq: row.seq }, contentNode) : contentNode
 
     const showNew = firstUnreadKey !== null && row.key === firstUnreadKey
     if (!pause && !showNew) return [node]

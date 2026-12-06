@@ -47,6 +47,8 @@ copy 配置\配置示例.yaml 配置\配置.yaml
 
 ## 自测
 
+七人出海岗位、进入引导、逐条消息删除与内容草稿流程见 [七人出海协作与客户端引导](文档/25-七人出海协作与客户端引导.md)。
+
 ```bash
 .venv\Scripts\python 脚本\工作流自测.py
 .venv\Scripts\python 脚本\工作流接口自测.py --browser

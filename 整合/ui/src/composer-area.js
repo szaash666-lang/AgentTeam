@@ -1001,6 +1001,12 @@ export const Composer = memo(function Composer({ sessionId, placeholder, disable
     else focusEnd()
   }, [])
 
+  useEffect(() => {
+    const prepare = event => { if (event.detail?.sessionId === sessionId) withdrawIntoComposer(event.detail.text) }
+    window.addEventListener('agentteam:prepare', prepare)
+    return () => window.removeEventListener('agentteam:prepare', prepare)
+  }, [sessionId, withdrawIntoComposer])
+
   const withdrawFnRef = useRef(withdrawIntoComposer)
   withdrawFnRef.current = withdrawIntoComposer
   useEffect(() => {

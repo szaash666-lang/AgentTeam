@@ -662,7 +662,7 @@ class Agent:
             elif readonly_text:
                 mode = Mode.CHAT
             else:
-                decision = await route(goal or text, [])
+                decision = await route(goal or text, [], employee_id=employee_id)
                 mode = decision.mode
             if mode in {Mode.COMMAND, Mode.CONFIRM}:
                 return await _fail("rejected", "子 Agent 不允许直接执行控制命令或确认流程")
@@ -1497,7 +1497,7 @@ class Agent:
                     if pending.action == "overseas.publish":
                         from .overseas.pipeline import execute_pending
 
-                        reply = execute_pending(pending.params, employee_id=employee_id)
+                        reply = await asyncio.to_thread(execute_pending, pending.params, employee_id=employee_id)
                         self.gate.clear_session(msg.session_key)
                         await self._reply(msg, reply)
                         st.add_assistant(reply)
@@ -1541,6 +1541,12 @@ class Agent:
                 await self._emit(msg, st, result)
                 return
             if verdict == "cancel":
+                if pending.action == "overseas.publish":
+                    from .overseas.pipeline import reject_pending
+                    await asyncio.to_thread(reject_pending, pending.params)
+                    self.gate.clear_session(msg.session_key)
+                    await self._reply(msg, "已退回改编，旧发布确认已作废。")
+                    return
                 abandon = getattr(coding, "abandon", None)
                 if abandon is not None:
                     await abandon(msg.session_key)
@@ -1562,7 +1568,7 @@ class Agent:
         if text:
             from .overseas.pipeline import maybe_handle_text
 
-            overseas_reply = maybe_handle_text(
+            overseas_reply = await maybe_handle_text(
                 text, msg.session_key, self.gate, employee_id=employee_id,
             )
             if overseas_reply is not None:
@@ -1630,11 +1636,11 @@ class Agent:
 
         # 仅服务端提交的决议走主管路径，不让引用的讨论原文触发普通意图路由。
         decision = (RouteDecision(Mode.CHAT, 1.0, "聊天室已确认决议", team_workflow=True)
-                    if forum_handoff else await route(text, list(st.history)))
+                    if forum_handoff else await route(text, st.model_history(), employee_id=employee_id))
         if decision.mode is Mode.COMMAND:
             await self._handle_command(msg, st, text)
             return
-        if decision.handoff_draft or (decision.team_workflow and not employee_id):
+        if decision.source == 'employee' or decision.handoff_draft or (decision.team_workflow and not employee_id):
             # 明确的协作和起草均不交给代码技能或通用执行插件抢占。
             st.switch_mode(Mode.CHAT)
             async with asyncio.timeout(self.cfg.ai.hard_turn_timeout):

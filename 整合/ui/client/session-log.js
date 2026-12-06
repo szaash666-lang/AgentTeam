@@ -50,7 +50,7 @@ function newWriting({ attemptId, turn, step, startedAfterSeq }, next, stream = [
 export function applyFrame(log, frame) {
   if (frame?.type === 'snapshot') {
     const opening = frame.records.map(record => record.event)
-    const { events, joined } = join(log, frame.header, opening)
+    const { events, joined } = frame.authoritative ? { events: opening, joined: false } : join(log, frame.header, opening)
     const attempt = frame.assistantStream?.activeAttempt
     return {
       log: changed(log, {

@@ -247,6 +247,7 @@ DEVICE_CATALOG: dict[str, dict[str, Any]] = {
 #: 只在这里写一遍，用户改这张表就是改协作方式，模型改不了。
 #:
 #: 一个板块一个负责人（1:1）：出问题时「找对应的板块」才有唯一答案。
+
 EMPLOYEE_DOMAINS: list[dict[str, Any]] = [
     {"id": "info", "name": "信息搜集与核验",
      "duty": "查资料、核对出处，各路结论冲突时原样说出来",
@@ -748,6 +749,17 @@ def _normalize_employee_state(value: Any) -> dict[str, Any]:
     """兼容旧版 items JSON，并保留自定义员工以便快照诊断。"""
     state = _default_state()
     items = _employee_items_from_json(value)
+    old_names = {"信息核验专员", "表格专员", "文稿专员", "代码工程师", "桌面操作员", "快捷调度"}
+    defaults = {item["id"]: item for item in DEFAULT_EMPLOYEES}
+    migrated = []
+    for raw in items:
+        if isinstance(raw, dict):
+            raw = dict(raw)
+            if raw.get("id") in defaults and raw.get("name") in old_names:
+                baseline = defaults[raw["id"]]
+                raw.update({key: baseline[key] for key in ("name", "role", "duty", "tool_policy", "system_prompt", "workflow", "quality_checks", "deliverables", "category", "scenario")})
+        migrated.append(raw)
+    items = migrated
     by_id = {item["id"]: item for item in state["items"]}
     default_ids = set(by_id)
     seen_ids: set[str] = set()

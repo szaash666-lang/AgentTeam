@@ -1,3 +1,4 @@
+import { EmployeeWorkspace } from './employee-workspace.js'
 import { createElement as h, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { chatOfSession } from '../client/draft-keep.js'
@@ -608,6 +609,7 @@ export function Chat({ sessionId, team, registry, classic = false, onViewingSuba
     onDragLeave: traceActive ? undefined : onDragLeave,
     onDrop: traceActive ? undefined : onDrop,
   },
+  !isRoom && !viewingSubagent && !readOnly ? h(EmployeeWorkspace, { bot, sessionId: activeSessionId, actions }) : null,
   dragging ? h('div', { className: 'dsb-dropzone', 'aria-hidden': true },
     h('div', { className: 'dsb-dropzone-card' }, t('Drop files to attach'))) : null,
   classicData ? h(ClassicSessionBar, {

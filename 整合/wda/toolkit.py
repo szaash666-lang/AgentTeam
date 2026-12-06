@@ -698,6 +698,10 @@ def _plugin_tool_index() -> dict[str, tuple[Any, dict[str, Any]]]:
     return out
 
 
+from .overseas.tools import SPECS as OVERSEAS_SPECS, NAMES as OVERSEAS_TOOLS
+_LOCAL_SPECS.extend(OVERSEAS_SPECS)
+
+
 def local_schemas() -> list[dict[str, Any]]:
     out = []
     for name, short, detail, props in _LOCAL_SPECS:
@@ -1227,6 +1231,13 @@ async def _zhihu_search_tool(query: Any) -> tuple[bool, str]:
 
 async def _exec_local(name: str, args: dict[str, Any], *, context: dict[str, Any] | None = None) -> tuple[bool, str]:
     """跑本地工具。委派工具走内核插件，其余动作进线程池。"""
+    if name in OVERSEAS_TOOLS:
+        from .overseas.tools import run_async
+        try:
+            result = await run_async(name, args or {}, context or {})
+            return True, json.dumps(result, ensure_ascii=False)
+        except Exception as error:
+            return False, f"出海任务未完成：{error}"
     if name == "zhihu_search":
         return await _zhihu_search_tool(args.get("query"))
     if name == "knowledge.search":
@@ -1417,6 +1428,22 @@ def _employee_tool_policy(employee_id: str) -> tuple[str, set[str] | None, set[s
     allowed_local = groups.get(policy, groups["command"]) & all_local
     if policy in groups:
         allowed_local.add("zhihu_search")
+    from .overseas.staff import is_overseas_employee, task_of
+    overseas_task = task_of(eid)
+    if is_overseas_employee(eid):
+        allowed_local.update({"overseas.tasks", "overseas.readers"})
+        # 按「这个岗位负责哪类活」分配能力，而不是按员工 id 硬编码。
+        if overseas_task in {"image", "video"}:
+            allowed_local.add("overseas.revise")
+        if overseas_task == "render":
+            allowed_local.update({"overseas.render", "overseas.media_status"})
+        if overseas_task == "analyst":
+            allowed_local.add("overseas.collect")
+        if overseas_task in {"youtube", "tiktok", "instagram", "x"}:
+            allowed_local.add("overseas.request_confirmation")
+            allowed_local.add("overseas.retry_failed")
+        if overseas_task != "render":
+            allowed_local = {name for name in allowed_local if not name.startswith(("image.", "video.", "media."))}
     raw_mcp = employee.get("mcp_tools")
     # 数字员工默认不继承全部 MCP；只有员工配置里明确列出的全名才开放。
     # 否则「岗位过滤了本地工具」却把第三方工具全放进来，权限边界是假的。

@@ -335,7 +335,7 @@ function useRoomChat(roomId, part, feed, keep, onUserMatch) {
             if (nextItems === current.items && !current.loading && !current.failed) return current
             return { ...current, items: nextItems, loading: false, failed: false, refreshFailed: false }
           }
-          if (refresh && current.sessionId === pageSessionId && current.items.length > 0) {
+          if (!page.authoritative && refresh && current.sessionId === pageSessionId && current.items.length > 0) {
             const merged = mergeLatestPage(current.items, current.cursor, pageItems, page.cursor)
             if (merged.items === current.items && merged.cursor === current.cursor && current.partSessionId === pagePartSessionId && !current.loading && !current.failed) return current
             return { ...current, partSessionId: pagePartSessionId, items: merged.items, cursor: merged.cursor, loading: false, failed: false, refreshFailed: false }

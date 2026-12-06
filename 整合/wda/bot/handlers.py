@@ -106,7 +106,8 @@ def _history_frames(session_id: str, history: list[dict], created_at: float) -> 
     # The kernel history has no per-message timestamps. Use the session date.
     records = []
     event_time = int(created_at * 1000)
-    for index, item in enumerate(history):
+    for offset, item in enumerate(history):
+        index = item.get("_seq", offset)
         text = str(item.get("content") or "")
         if item.get("role") == "assistant":
             event = {
@@ -121,8 +122,9 @@ def _history_frames(session_id: str, history: list[dict], created_at: float) -> 
         records.append({"event": event})
     return {
         "type": "snapshot",
+        "authoritative": True,
         "header": {"id": session_id},
-        "cursor": max(0, len(records) - 1),
+        "cursor": max((record["event"]["seq"] for record in records), default=0),
         "hasMore": False,
         "records": records,
     }
@@ -155,6 +157,29 @@ async def send(payload: dict) -> dict:
     body = _body(payload)
     text = str(body.get("text") or "")
     session_id = str(body.get("sessionId") or "")
+    room = get_room(session_id) if session_id else None
+    if room is None and session_id:
+        room = next((item for item in list_rooms() if item.get("session_key") == session_id), None)
+    if room is not None:
+        from ..groups import bind_session, mentioned
+        if not text.strip():
+            raise invalid("消息不能为空")
+        if body.get("files") or body.get("images"):
+            raise invalid("群聊暂不支持附件，请通过分工中的交付内容提交文件地址")
+        add_message(room["id"], role="user", who="你", text=text)
+        people = [item for item in employee_snapshot().get("items", []) if item.get("enabled") and item.get("id") in room.get("members", [])]
+        picked = mentioned(text, people)
+        named_chief = any(token in text for token in ("@Chief", "@chief", "@主管", "@出海主管"))
+        if not picked and not named_chief:
+            return {"accepted": True, "dispatched": False}
+        selected = get_sessions().find(str(room.get("session_key") or ""))
+        if selected is None:
+            selected = get_sessions().create("me", title=room["name"])
+            bind_session(room["id"], selected.key)
+        names = "、".join(item["name"] for item in picked)
+        prompt = f"群聊「{room['name']}」讨论，点名岗位：{names or '出海主管'}。如需执行，按岗位分工处理；本条讨论不构成发布授权。\n用户原话：{text}"
+        turn = await _publish(prompt, session_id=selected.key, extra={"via": "group", "room_id": room["id"]})
+        return {"accepted": True, "dispatched": True, "id": turn}
     employee = ""
     selected = get_sessions().find(session_id) if session_id else None
     if selected is not None and selected.employee_id:
@@ -236,6 +261,9 @@ def earlier(payload: dict) -> dict:
     body = _body(payload)
     session_id = str(body.get("sessionId") or body.get("id") or "")
     selected = get_sessions().find(session_id) if session_id else None
+    if selected is not None:
+        selected.ensure_message_sequences()
+        get_sessions().save(selected.key)
     history = list(selected.history) if selected is not None else []
     return _history_frames(session_id, history, selected.created_at if selected is not None else 0)
 
@@ -587,21 +615,13 @@ def room_chat(payload: dict) -> dict:
     room = get_room(str(_body(payload).get("roomId") or _body(payload).get("id") or ""))
     if room is None:
         return {"messages": []}
-    result = {"messages": room.get("messages") or [], "room": room}
-    from ..overseas.defaults import ROOM_ID
-
-    if room["id"] == ROOM_ID:
-        session = get_sessions().find(room.get("session_key") or ROOM_ID)
-        if session:
-            result["items"] = [
-                {"id": index, "sessionId": session.key,
-                 "kind": "bot" if row.get("role") == "assistant" else "user",
-                 "botId": "chief", "name": "Chief" if row.get("role") == "assistant" else "我",
-                 "text": row.get("content", ""), "time": int(session.created_at * 1000)}
-                for index, row in enumerate(session.history)
-                if row.get("role") in {"assistant", "user"}
-            ]
-    return result
+    messages = room.get("messages") or []
+    items = [{"id": item["id"], "seq": item["id"],
+              "kind": "user" if item.get("role") == "user" else "bot",
+              "botId": item.get("who") if item.get("who") not in {"Chief", "出海主管"} else "chief",
+              "name": "出海主管" if item.get("who") == "Chief" else item.get("who"),
+              "text": item.get("text", ""), "time": int(item.get("at", 0) * 1000)} for item in messages]
+    return {"messages": messages, "items": items, "cursor": None, "authoritative": True, "room": room}
 
 
 @endpoint("room-progress")
